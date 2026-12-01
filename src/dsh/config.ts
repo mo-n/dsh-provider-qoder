@@ -26,6 +26,7 @@ export interface Config {
   imageSearchEnabled?: boolean
   imageGenEnabled?: boolean
   showModelRates?: boolean
+  showContextSelect?: boolean
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
@@ -77,6 +78,8 @@ export const Config: z<Config> = z.object({
   imageGenEnabled: z.boolean().default(true),
   showModelRates: z.boolean().default(true)
     .description('Display billing rates and promotion tags in model options; false hides them'),
+  showContextSelect: z.boolean().default(true)
+    .description('Display the context tier selector next to the chat input; false hides it'),
   requestCompression: z.boolean().default(defaultRequestCompression),
   requestCompressionMinChars: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(defaultRequestCompressionMinChars),
   requestCompressionLevel: z.number().step(1).min(1).max(22).default(defaultRequestCompressionLevel),

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
-import { WebRuntime, WebError, type WebSearchProvider } from '@deepseek-ai/dsh-web'
+import { WebRuntime, WebError } from '@deepseek-ai/dsh-web'
 import { AgentDefaultModelConfig } from '@deepseek-ai/dsh-agent-default-model'
 import { bindQoderSearch, QoderSearchProvider } from '../src/dsh/search-provider.ts'
 import { QODER_PROVIDER_ID } from '../src/dsh/provider.ts'

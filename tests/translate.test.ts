@@ -69,7 +69,15 @@ function imageAttachments(onRead?: () => void): QoderImageAttachments {
       maxImageDimension: 2_000,
       mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
     },
-    async readImageRequest(attachment) {
+    async readImageRequest(attachment, target) {
+      const compatTarget = target as typeof target & {
+        maxImageBytes?: number
+        imageTargetBytes?: number
+      }
+      const expectedBytes = Math.min(5 * 1024 * 1024, 3_932_160)
+      assert.equal(compatTarget.maxBytes, expectedBytes)
+      assert.equal(compatTarget.maxImageBytes, expectedBytes)
+      assert.equal(compatTarget.imageTargetBytes, compatTarget.maxImageBytes)
       onRead?.()
       return {
         variantId: 'sha256:variant-1' as never,
@@ -86,6 +94,52 @@ function imageAttachments(onRead?: () => void): QoderImageAttachments {
     },
   }
 }
+
+test('plain-text follow-up still prepares an earlier image with compatible DSH target fields', async () => {
+  const attachments = imageAttachments()
+  const read = attachments.readImageRequest
+  attachments.readImageRequest = (attachment, target, signal) => {
+    assert.deepEqual([target.width, target.height], [2000, 1000])
+    return read(attachment, target, signal)
+  }
+  const messages = await validateAndTranslateMessages([
+    { role: 'user', content: [{ type: 'image', attachment: { ...imageRef, width: 2400, height: 1200 } }] },
+    { role: 'user', content: [{ type: 'text', text: 'Continue' }] },
+  ], undefined, attachments)
+  assert.deepEqual(messages.map(message => message.content), [
+    [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AQID' } }],
+    'Continue',
+  ])
+})
+
+test('image preparation respects a tighter host byte limit below the Qoder 3.75 MiB cap', async () => {
+  const base = imageAttachments()
+  let observed: Record<string, unknown> | undefined
+  const attachments: QoderImageAttachments = {
+    imageLimits: { ...base.imageLimits, maxImageBytes: 1_000_000 },
+    async readImageRequest(attachment, target) {
+      observed = target as unknown as Record<string, unknown>
+      return {
+        variantId: 'sha256:variant-tight' as never,
+        attachment,
+        data: new Uint8Array([1, 2, 3]),
+        mediaType: 'image/png',
+        bytes: 3,
+        width: 1,
+        height: 1,
+        depth: 'uchar',
+        space: 'srgb',
+        hasAlpha: true,
+      }
+    },
+  }
+  await validateAndTranslateMessages([
+    { role: 'user', content: [{ type: 'image', attachment: imageRef }] },
+  ], undefined, attachments)
+  assert.equal(observed?.maxBytes, 1_000_000)
+  assert.equal(observed?.maxImageBytes, 1_000_000)
+  assert.equal(observed?.imageTargetBytes, 1_000_000)
+})
 
 test('validateAndTranslateMessages processes DSH text history', async () => {
   const messages = [
@@ -105,33 +159,53 @@ test('validateAndTranslateMessages processes DSH text history', async () => {
   ])
 })
 
-test('Qoder rewrites only the standard identity line in the main conversation prompt', async () => {
+test('Qoder rewrites only the standard identity line in conversation and compaction prompts', async () => {
   const identity = 'You are an AI agent powered by DeepSeek Harness.'
+  const rewritten = 'You are an AI coding assistant using a model served by Qoder.'
   const instructions = [
     'The runtime context names the DeepSeek Harness implementation checkout. Use it as a reference.',
     'You are interacting with the user through the DeepSeek Harness Web GUI. Use the available tools.',
   ]
   const suffix = `  \r\n\r\n${instructions.join('\r\n\r\n')}\r\n`
   const system = identity + suffix
-  const history = { role: 'system', content: system }
-  const options: GenerateOptions = {
+  const original = { role: 'system', content: system }
+  const replaced = { role: 'system', content: rewritten + suffix }
+
+  // DSH 0.1.5+ passes the system prompt as a frozen role: 'system' message in options.messages.
+  const frozenSystemMessage = createSystemMessage(system)
+  Object.freeze(frozenSystemMessage.content[0])
+  Object.freeze(frozenSystemMessage.content)
+  Object.freeze(frozenSystemMessage)
+  const frozenMessages = [frozenSystemMessage]
+  Object.freeze(frozenMessages)
+  const surfaceOptions: GenerateOptions = {
+    provider: 'dsh-provider-qoder', model: 'cmodel',
+    messages: frozenMessages,
+  }
+  assert.deepEqual(await translateQoderMessages(surfaceOptions), [replaced])
+  assert.deepEqual(await translateQoderMessages(surfaceOptions, undefined, { replaceSystemPrompt: false }), [original])
+
+  // Compaction replays the conversation prefix to reuse KV cache, so its identity line must match.
+  assert.deepEqual(await translateQoderMessages({ ...surfaceOptions, purpose: 'compaction' }), [replaced])
+
+  // Legacy options.system continues to be rewritten alongside role: 'system' messages.
+  const legacyOptions: GenerateOptions = {
     provider: 'dsh-provider-qoder', model: 'cmodel',
     system, messages: [createSystemMessage(system)],
   }
+  assert.deepEqual(await translateQoderMessages(legacyOptions), [replaced, replaced])
+  assert.deepEqual(await translateQoderMessages(legacyOptions, undefined, { replaceSystemPrompt: false }), [original, original])
 
-  assert.deepEqual(await translateQoderMessages(options), [
-    { role: 'system', content: 'You are an AI coding assistant using a model served by Qoder.' + suffix },
-    history,
-  ])
-  assert.deepEqual(await translateQoderMessages(options, undefined, { replaceSystemPrompt: false }), [history, history])
-
-  for (const purpose of ['session-title', 'compaction', 'auto-review'] as GenerateOptions['purpose'][]) {
-    assert.deepEqual(await translateQoderMessages({ ...options, purpose }), [history, history])
+  for (const purpose of ['session-title', 'auto-review'] as GenerateOptions['purpose'][]) {
+    assert.deepEqual(await translateQoderMessages({ ...legacyOptions, purpose }), [original, original])
   }
   for (const custom of [`Custom preamble.\n${system}`, `${identity} Follow custom instructions.`]) {
-    assert.deepEqual(await translateQoderMessages({ ...options, system: custom }), [
+    assert.deepEqual(await translateQoderMessages({
+      provider: 'dsh-provider-qoder', model: 'cmodel',
+      system: custom, messages: [createSystemMessage(custom)],
+    }), [
       { role: 'system', content: custom },
-      history,
+      { role: 'system', content: custom },
     ])
   }
 })

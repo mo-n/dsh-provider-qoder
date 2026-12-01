@@ -1,10 +1,9 @@
 import { applyQoderCatalogChange, cloneCatalogModel, resolveContextTier, type QoderCatalogChange, type QoderCatalogModel } from '../qoder/catalog.ts'
 import type { QoderRegion } from '../qoder/region.ts'
-import type { QoderCatalogEdit, QoderCatalogStatus, QoderRpcErrorDetail, QoderRpcResult } from '../dsh/rpc-channel.ts'
+import type { QoderCatalogEdit, QoderCatalogStatus, QoderRpcErrorDetail } from '../dsh/rpc-channel.ts'
 import type { QoderCredentialOperations } from './credential-operations.ts'
 
 type CatalogOperations = Pick<QoderCredentialOperations, 'refreshCatalog' | 'editCatalog' | 'subscribeCatalog'>
-type CatalogResult = QoderRpcResult<readonly QoderCatalogModel[]>
 const editDebounceMs = 2000
 const maxEditDelayMs = 5000
 const editRetryDelays = [150, 300, 600, 1200, 2400] as const

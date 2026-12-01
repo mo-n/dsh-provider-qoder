@@ -1,4 +1,4 @@
-import { deferred, mockTime, nextTurn } from './helpers/timing.ts'
+import { deferred, mockTime } from './helpers/timing.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'

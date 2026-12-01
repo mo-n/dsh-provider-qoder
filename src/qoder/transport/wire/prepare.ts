@@ -79,18 +79,30 @@ export function validateQoderRequestShape(options: GenerateOptions, model?: Qode
   }
 }
 
-export function translateQoderMessages(
+const dshIdentityLine = /^You are an AI agent powered by DeepSeek Harness\.?(?=[ \t]*(?:\r?\n|$))/
+const qoderIdentityLine = 'You are an AI coding assistant using a model served by Qoder.'
+
+function shouldReplaceSystemPrompt(
+  options: GenerateOptions,
+  pipeline?: QoderTranslationOptions & { replaceSystemPrompt?: boolean },
+): boolean {
+  if (pipeline?.replaceSystemPrompt === false) return false
+  return callKind(options) === 'conversation' || String(options.purpose) === 'compaction'
+}
+
+export async function translateQoderMessages(
   options: GenerateOptions,
   attachments?: QoderImageAttachments,
   pipeline?: QoderTranslationOptions & { replaceSystemPrompt?: boolean },
 ): Promise<QoderWireMessage[]> {
-  const system = typeof options.system === 'string' && pipeline?.replaceSystemPrompt !== false && callKind(options) === 'conversation'
-    ? options.system.replace(
-      /^You are an AI agent powered by DeepSeek Harness\.?(?=[ \t]*(?:\r?\n|$))/,
-      'You are an AI coding assistant using a model served by Qoder.',
-    )
-    : options.system
-  return validateAndTranslateMessages(options.messages, system, attachments, options.signal, pipeline)
+  const messages = await validateAndTranslateMessages(options.messages, options.system, attachments, options.signal, pipeline)
+  if (!shouldReplaceSystemPrompt(options, pipeline)) return messages
+  for (const message of messages) {
+    if (message.role === 'system' && typeof message.content === 'string') {
+      message.content = message.content.replace(dshIdentityLine, qoderIdentityLine)
+    }
+  }
+  return messages
 }
 
 export async function prepareQoderRequest(

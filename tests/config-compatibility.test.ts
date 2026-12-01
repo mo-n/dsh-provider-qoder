@@ -28,12 +28,14 @@ for (const supportsVolatile of [false, true]) {
       assert.equal(value.webSearchMode, 'auto')
       assert.equal(value.imageSearchEnabled, true)
       assert.equal(value.imageGenEnabled, true)
+      assert.equal(value.showContextSelect, true)
       assert.equal(value.replaceSystemPrompt, true)
-      const disabled = plugin.Config({ webSearchMode: 'always', imageSearchEnabled: false, imageGenEnabled: false, replaceSystemPrompt: false })
+      const disabled = plugin.Config({ webSearchMode: 'always', imageSearchEnabled: false, imageGenEnabled: false, showContextSelect: false, replaceSystemPrompt: false })
       const disabledValue = typeof disabled.get === 'function' ? disabled.get() : disabled
       assert.equal(disabledValue.webSearchMode, 'always')
       assert.equal(disabledValue.imageSearchEnabled, false)
       assert.equal(disabledValue.imageGenEnabled, false)
+      assert.equal(disabledValue.showContextSelect, false)
       assert.equal(disabledValue.replaceSystemPrompt, false)
       console.log('loaded')
     `
