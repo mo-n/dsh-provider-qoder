@@ -29,6 +29,12 @@ interface QoderMessage {
 
 export type QoderImageAttachments = Pick<AttachmentStore, 'imageLimits' | 'readImageRequest'>
 
+type CompatibleImageRequestTarget = Parameters<QoderImageAttachments['readImageRequest']>[1] & {
+  maxBytes: number
+  maxImageBytes: number
+  imageTargetBytes: number
+}
+
 /** Publishes a request image and returns the URL the wire message should carry. */
 export interface QoderImageResolver {
   resolveImageUrl(
@@ -98,6 +104,9 @@ function enforceImageLimits(
   }
 }
 
+/** Maximum encoded request-image size matching qodercli (3.75 MiB, <= 5 MiB after base64). */
+const qoderMaxImageBytes = 3_932_160
+
 async function resolveImagePart(
   block: ImageBlock,
   context: QoderTranslateContext,
@@ -112,10 +121,15 @@ async function resolveImagePart(
     const { width, height } = block.attachment
     const scale = Math.min(1, Math.sqrt(limits.maxImagePixels / (width * height)),
       limits.maxImageDimension / width, limits.maxImageDimension / height)
-    const target = {
+    const maxImageBytes = Math.min(limits.maxImageBytes, qoderMaxImageBytes)
+    const target: CompatibleImageRequestTarget = {
       width: Math.max(1, Math.floor(width * scale)),
       height: Math.max(1, Math.floor(height * scale)),
-      maxBytes: limits.maxImageBytes,
+      // DSH 0.2.0-rc.2..0.2.2-rc.x reads `maxBytes`; 0.2.3-alpha.1+ reads
+      // `maxImageBytes` and `imageTargetBytes`. Both ignore extra properties.
+      maxBytes: maxImageBytes,
+      maxImageBytes,
+      imageTargetBytes: maxImageBytes,
     }
     image = await attachments.readImageRequest(block.attachment, target, signal)
   } catch (error) {

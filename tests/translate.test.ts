@@ -69,7 +69,15 @@ function imageAttachments(onRead?: () => void): QoderImageAttachments {
       maxImageDimension: 2_000,
       mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
     },
-    async readImageRequest(attachment) {
+    async readImageRequest(attachment, target) {
+      const compatTarget = target as typeof target & {
+        maxImageBytes?: number
+        imageTargetBytes?: number
+      }
+      const expectedBytes = Math.min(5 * 1024 * 1024, 3_932_160)
+      assert.equal(compatTarget.maxBytes, expectedBytes)
+      assert.equal(compatTarget.maxImageBytes, expectedBytes)
+      assert.equal(compatTarget.imageTargetBytes, compatTarget.maxImageBytes)
       onRead?.()
       return {
         variantId: 'sha256:variant-1' as never,
@@ -86,6 +94,52 @@ function imageAttachments(onRead?: () => void): QoderImageAttachments {
     },
   }
 }
+
+test('plain-text follow-up still prepares an earlier image with compatible DSH target fields', async () => {
+  const attachments = imageAttachments()
+  const read = attachments.readImageRequest
+  attachments.readImageRequest = (attachment, target, signal) => {
+    assert.deepEqual([target.width, target.height], [2000, 1000])
+    return read(attachment, target, signal)
+  }
+  const messages = await validateAndTranslateMessages([
+    { role: 'user', content: [{ type: 'image', attachment: { ...imageRef, width: 2400, height: 1200 } }] },
+    { role: 'user', content: [{ type: 'text', text: 'Continue' }] },
+  ], undefined, attachments)
+  assert.deepEqual(messages.map(message => message.content), [
+    [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AQID' } }],
+    'Continue',
+  ])
+})
+
+test('image preparation respects a tighter host byte limit below the Qoder 3.75 MiB cap', async () => {
+  const base = imageAttachments()
+  let observed: Record<string, unknown> | undefined
+  const attachments: QoderImageAttachments = {
+    imageLimits: { ...base.imageLimits, maxImageBytes: 1_000_000 },
+    async readImageRequest(attachment, target) {
+      observed = target as unknown as Record<string, unknown>
+      return {
+        variantId: 'sha256:variant-tight' as never,
+        attachment,
+        data: new Uint8Array([1, 2, 3]),
+        mediaType: 'image/png',
+        bytes: 3,
+        width: 1,
+        height: 1,
+        depth: 'uchar',
+        space: 'srgb',
+        hasAlpha: true,
+      }
+    },
+  }
+  await validateAndTranslateMessages([
+    { role: 'user', content: [{ type: 'image', attachment: imageRef }] },
+  ], undefined, attachments)
+  assert.equal(observed?.maxBytes, 1_000_000)
+  assert.equal(observed?.maxImageBytes, 1_000_000)
+  assert.equal(observed?.imageTargetBytes, 1_000_000)
+})
 
 test('validateAndTranslateMessages processes DSH text history', async () => {
   const messages = [
