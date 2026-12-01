@@ -105,33 +105,53 @@ test('validateAndTranslateMessages processes DSH text history', async () => {
   ])
 })
 
-test('Qoder rewrites only the standard identity line in the main conversation prompt', async () => {
+test('Qoder rewrites only the standard identity line in conversation and compaction prompts', async () => {
   const identity = 'You are an AI agent powered by DeepSeek Harness.'
+  const rewritten = 'You are an AI coding assistant using a model served by Qoder.'
   const instructions = [
     'The runtime context names the DeepSeek Harness implementation checkout. Use it as a reference.',
     'You are interacting with the user through the DeepSeek Harness Web GUI. Use the available tools.',
   ]
   const suffix = `  \r\n\r\n${instructions.join('\r\n\r\n')}\r\n`
   const system = identity + suffix
-  const history = { role: 'system', content: system }
-  const options: GenerateOptions = {
+  const original = { role: 'system', content: system }
+  const replaced = { role: 'system', content: rewritten + suffix }
+
+  // DSH 0.1.5+ passes the system prompt as a frozen role: 'system' message in options.messages.
+  const frozenSystemMessage = createSystemMessage(system)
+  Object.freeze(frozenSystemMessage.content[0])
+  Object.freeze(frozenSystemMessage.content)
+  Object.freeze(frozenSystemMessage)
+  const frozenMessages = [frozenSystemMessage]
+  Object.freeze(frozenMessages)
+  const surfaceOptions: GenerateOptions = {
+    provider: 'dsh-provider-qoder', model: 'cmodel',
+    messages: frozenMessages,
+  }
+  assert.deepEqual(await translateQoderMessages(surfaceOptions), [replaced])
+  assert.deepEqual(await translateQoderMessages(surfaceOptions, undefined, { replaceSystemPrompt: false }), [original])
+
+  // Compaction replays the conversation prefix to reuse KV cache, so its identity line must match.
+  assert.deepEqual(await translateQoderMessages({ ...surfaceOptions, purpose: 'compaction' }), [replaced])
+
+  // Legacy options.system continues to be rewritten alongside role: 'system' messages.
+  const legacyOptions: GenerateOptions = {
     provider: 'dsh-provider-qoder', model: 'cmodel',
     system, messages: [createSystemMessage(system)],
   }
+  assert.deepEqual(await translateQoderMessages(legacyOptions), [replaced, replaced])
+  assert.deepEqual(await translateQoderMessages(legacyOptions, undefined, { replaceSystemPrompt: false }), [original, original])
 
-  assert.deepEqual(await translateQoderMessages(options), [
-    { role: 'system', content: 'You are an AI coding assistant using a model served by Qoder.' + suffix },
-    history,
-  ])
-  assert.deepEqual(await translateQoderMessages(options, undefined, { replaceSystemPrompt: false }), [history, history])
-
-  for (const purpose of ['session-title', 'compaction', 'auto-review'] as GenerateOptions['purpose'][]) {
-    assert.deepEqual(await translateQoderMessages({ ...options, purpose }), [history, history])
+  for (const purpose of ['session-title', 'auto-review'] as GenerateOptions['purpose'][]) {
+    assert.deepEqual(await translateQoderMessages({ ...legacyOptions, purpose }), [original, original])
   }
   for (const custom of [`Custom preamble.\n${system}`, `${identity} Follow custom instructions.`]) {
-    assert.deepEqual(await translateQoderMessages({ ...options, system: custom }), [
+    assert.deepEqual(await translateQoderMessages({
+      provider: 'dsh-provider-qoder', model: 'cmodel',
+      system: custom, messages: [createSystemMessage(custom)],
+    }), [
       { role: 'system', content: custom },
-      history,
+      { role: 'system', content: custom },
     ])
   }
 })
