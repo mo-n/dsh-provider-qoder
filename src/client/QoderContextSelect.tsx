@@ -44,6 +44,7 @@ export function QoderContextSelect(props: QoderContextSelectProps) {
   }>('modelSelection') : undefined
   const pressure = useProjection ? useProjection<{ contextWindow?: number }>('contextPressure') : undefined
   if (!operations || !directoryState) return null
+  if (modelSnapshot?.value?.showContextSelect === false) return null
   const projectedCurrent = modelProj?.next ?? modelProj?.lastUsed
 
   const current = directoryState?.current ?? (projectedCurrent?.model ? {

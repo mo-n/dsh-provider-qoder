@@ -6,8 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
-import { isQoderProvider } from '../src/client/context-selection.ts'
-import { resolveContextTier, type QoderCatalogModel } from '../src/qoder/catalog.ts'
+import type { QoderCatalogModel } from '../src/qoder/catalog.ts'
 import { QODER_PROVIDER_ID } from '../src/dsh/provider.ts'
 import { QoderAdapter } from '../src/dsh/adapter.ts'
 import type { QoderTransport } from '../src/qoder/transport/index.ts'
@@ -44,13 +43,19 @@ test('composer keeps projection hook order stable across unresolved, foreign, si
     } : id.endsWith('.css') ? {} : require(id),
   })
   const single = { id: 'single', name: 'Single' }
-  for (const current of [null, { provider: 'other', model: 'a' }, { provider: QODER_PROVIDER_ID, model: 'single' }, { provider: QODER_PROVIDER_ID, model: 'a' }]) {
+  for (const [current, showContextSelect] of [
+    [null, undefined],
+    [{ provider: 'other', model: 'a' }, undefined],
+    [{ provider: QODER_PROVIDER_ID, model: 'single' }, undefined],
+    [{ provider: QODER_PROVIDER_ID, model: 'a' }, false],
+    [{ provider: QODER_PROVIDER_ID, model: 'a' }, undefined],
+  ] as const) {
     const hooks: string[] = []
     const output = exports.QoderContextSelect({
       sessionId: 's',
       directory: { getSnapshot: () => ({ current }), subscribe: () => () => {} },
       operations: {
-        getModelSnapshot: () => ({ value: { modelsByRegion: { global: [model, single] } } }),
+        getModelSnapshot: () => ({ value: { modelsByRegion: { global: [model, single] }, ...(showContextSelect === undefined ? {} : { showContextSelect }) } }),
         subscribeModels: () => () => {},
       },
       useProjection: (key: string) => {
@@ -60,7 +65,7 @@ test('composer keeps projection hook order stable across unresolved, foreign, si
       },
     })
     assert.deepEqual(hooks, ['modelSelection', 'contextPressure'])
-    assert.equal(output !== null, current?.provider === QODER_PROVIDER_ID && current.model === 'a')
+    assert.equal(output !== null, current?.provider === QODER_PROVIDER_ID && current.model === 'a' && showContextSelect !== false)
   }
 })
 

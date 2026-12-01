@@ -42,6 +42,7 @@ async function mountFeatures(write: (field: string, value: unknown) => Promise<b
     storeWebSearchMode: (value: unknown) => write('webSearchMode', value).then(accepted),
     storeImageSearchEnabled: (value: unknown) => write('imageSearchEnabled', value).then(accepted),
     storeImageGenEnabled: (value: unknown) => write('imageGenEnabled', value).then(accepted),
+    storeShowContextSelect: (value: unknown) => write('showContextSelect', value).then(accepted),
   }
   const render = () => {
     cursor = 0; dirty = false
@@ -66,9 +67,9 @@ test('feature settings show three search modes and default feature switches on',
   assert.equal(controls[0].props['aria-haspopup'], 'menu')
   assert.equal(ui.menu().props.selectedId, 'auto')
   assert.deepEqual(Array.from(ui.menu().props.items as Array<{ label: string }>, item => item.label), ['Auto', 'Always use Qoder', 'Disabled'])
-  assert.deepEqual(controls.slice(1).map(node => node.props.checked), [true, true])
-  ui.update({ value: { webSearchMode: 'disabled', imageSearchEnabled: false, imageGenEnabled: false } })
-  assert.deepEqual(ui.controls().slice(1).map(node => node.props.checked), [false, false])
+  assert.deepEqual(controls.slice(1).map(node => node.props.checked), [true, true, true])
+  ui.update({ value: { webSearchMode: 'disabled', imageSearchEnabled: false, imageGenEnabled: false, showContextSelect: false } })
+  assert.deepEqual(ui.controls().slice(1).map(node => node.props.checked), [false, false, false])
   assert.equal(ui.menu().props.selectedId, 'disabled')
   assert.match(text(ui.controls()[0]), /Disabled/)
   assert.deepEqual([zh.searchModeAuto, zh.searchModeAlways, zh.searchModeDisabled], ['自动', '始终使用 Qoder', '关闭'])
@@ -123,6 +124,11 @@ test('feature writes serialize, retain the published snapshot and show rejected 
   finish(true)
   await ui.settle()
   assert.deepEqual(writes[1], ['imageGenEnabled', false])
+  assert.doesNotMatch(ui.text(), /Failed to save/)
+  ;(ui.controls()[3].props.onChange as (enabled: boolean) => void)(false)
+  finish(true)
+  await ui.settle()
+  assert.deepEqual(writes[2], ['showContextSelect', false])
   assert.doesNotMatch(ui.text(), /Failed to save/)
 })
 
