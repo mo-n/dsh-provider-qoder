@@ -185,7 +185,7 @@ test('the unified card exposes regions immediately, saves on selection and keys 
   const changes: string[] = []
   const ui = await mountBrowserLogin(f.operations, { card: true,
     snapshot: () => ({ status: 'ready', writable: true, value: { region }, base: {}, user: {}, revision: 0 }),
-    storeRegion: async next => { changes.push(next); region = next; return accepted(true) },
+    storeSetting: async (key, next) => { if (key === 'region') { changes.push(next as 'global' | 'china'); region = next as 'global' | 'china' } return accepted(true) },
   })
   assert.equal(nodes(ui.tree()).filter(node => node.props.role === 'radio').length, 2)
   assert.equal(nodes(ui.tree()).filter(node => node.type === 'input').length, 0)
@@ -201,7 +201,7 @@ test('the unified card exposes regions immediately, saves on selection and keys 
 
 test('failed region writes retain the previous region and show a retry message', async () => {
   const f = fixture()
-  const ui = await mountBrowserLogin(f.operations, { card: true, storeRegion: async () => accepted(false) })
+  const ui = await mountBrowserLogin(f.operations, { card: true, storeSetting: async () => accepted(false) })
   ui.click('China (CN)'); await ui.settle()
   assert.ok(nodes(ui.tree()).some(node => node.props.region === 'global'))
   assert.match(ui.text(), /Could not change region/)

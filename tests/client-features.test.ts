@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import type { QoderModelSettingsSnapshot } from '../src/client/credential-operations.ts'
+import { QODER_SETTING_DEFAULTS } from '../src/dsh/settings-contract.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { nodes, text } from './helpers/browser-login.ts'
 
@@ -39,10 +40,7 @@ async function mountFeatures(write: (field: string, value: unknown) => Promise<b
     : id === '@deepseek-ai/dsh-client-ui-primitives' ? { Menu: 'menu', IconChevronDownOutlineRegular: 'svg', Switch: 'input' }
     : id.endsWith('.css') ? { __esModule: true, default: new Proxy({}, { get: (_, prop) => String(prop) }) } : require(id) })
   const operations = {
-    storeWebSearchMode: (value: unknown) => write('webSearchMode', value).then(accepted),
-    storeImageSearchEnabled: (value: unknown) => write('imageSearchEnabled', value).then(accepted),
-    storeImageGenEnabled: (value: unknown) => write('imageGenEnabled', value).then(accepted),
-    storeShowContextSelect: (value: unknown) => write('showContextSelect', value).then(accepted),
+    storeSetting: (key: string, value: unknown) => write(key, value).then(accepted),
   }
   const render = () => {
     cursor = 0; dirty = false
@@ -50,6 +48,7 @@ async function mountFeatures(write: (field: string, value: unknown) => Promise<b
   }
   render()
   return {
+    toggles: Array.from(exports.FEATURE_TOGGLES as unknown as readonly { key: keyof typeof QODER_SETTING_DEFAULTS; label: keyof typeof en; hint: keyof typeof en }[]),
     tree: () => tree,
     controls: () => nodes(tree).flatMap(node => node.type === 'menu' ? nodes(node.props.anchor) : [node]).filter(node => node.type === 'button' || node.type === 'input'),
     menu: () => nodes(tree).find(node => node.type === 'menu')!,
@@ -67,9 +66,10 @@ test('feature settings show three search modes and default feature switches on',
   assert.equal(controls[0].props['aria-haspopup'], 'menu')
   assert.equal(ui.menu().props.selectedId, 'auto')
   assert.deepEqual(Array.from(ui.menu().props.items as Array<{ label: string }>, item => item.label), ['Auto', 'Always use Qoder', 'Disabled'])
-  assert.deepEqual(controls.slice(1).map(node => node.props.checked), [true, true, true])
-  ui.update({ value: { webSearchMode: 'disabled', imageSearchEnabled: false, imageGenEnabled: false, showContextSelect: false } })
-  assert.deepEqual(ui.controls().slice(1).map(node => node.props.checked), [false, false, false])
+  assert.deepEqual(Array.from(controls.slice(1), node => node.props.checked), ui.toggles.map(toggle => QODER_SETTING_DEFAULTS[toggle.key]))
+  const inverted = Object.fromEntries(ui.toggles.map(toggle => [toggle.key, !QODER_SETTING_DEFAULTS[toggle.key]]))
+  ui.update({ value: { webSearchMode: 'disabled', ...inverted } })
+  assert.deepEqual(Array.from(ui.controls().slice(1), node => node.props.checked), ui.toggles.map(toggle => !QODER_SETTING_DEFAULTS[toggle.key]))
   assert.equal(ui.menu().props.selectedId, 'disabled')
   assert.match(text(ui.controls()[0]), /Disabled/)
   assert.deepEqual([zh.searchModeAuto, zh.searchModeAlways, zh.searchModeDisabled], ['自动', '始终使用 Qoder', '关闭'])
@@ -110,26 +110,24 @@ test('feature writes serialize, retain the published snapshot and show rejected 
   const writes: unknown[] = []
   const ui = await mountFeatures((...args) => { writes.push(args); return new Promise(resolve => { finish = resolve }) })
   const toggles = ui.controls().slice(1)
+  const firstKey = ui.toggles[0].key
   ;(toggles[0].props.onChange as (enabled: boolean) => void)(false)
   ;(toggles[1].props.onChange as (enabled: boolean) => void)(false)
   await ui.settle()
-  assert.deepEqual(writes, [['imageSearchEnabled', false]])
+  assert.deepEqual(writes, [[firstKey, false]])
   assert.ok(ui.controls().every(node => node.props.disabled === true))
-  assert.equal(ui.controls()[1].props.checked, true)
+  assert.equal(ui.controls()[1].props.checked, QODER_SETTING_DEFAULTS[firstKey])
   finish(false)
   await ui.settle()
   assert.match(ui.text(), /Failed to save the feature setting/)
   assert.ok(ui.controls().every(node => node.props.disabled === false))
-  ;(ui.controls()[2].props.onChange as (enabled: boolean) => void)(false)
-  finish(true)
-  await ui.settle()
-  assert.deepEqual(writes[1], ['imageGenEnabled', false])
-  assert.doesNotMatch(ui.text(), /Failed to save/)
-  ;(ui.controls()[3].props.onChange as (enabled: boolean) => void)(false)
-  finish(true)
-  await ui.settle()
-  assert.deepEqual(writes[2], ['showContextSelect', false])
-  assert.doesNotMatch(ui.text(), /Failed to save/)
+  for (const [index, toggle] of ui.toggles.slice(1).entries()) {
+    ;(ui.controls()[index + 2].props.onChange as (enabled: boolean) => void)(false)
+    finish(true)
+    await ui.settle()
+    assert.deepEqual(writes[index + 1], [toggle.key, false])
+    assert.doesNotMatch(ui.text(), /Failed to save/)
+  }
 })
 
 test('search mode writes surface exceptions and can be retried', async () => {

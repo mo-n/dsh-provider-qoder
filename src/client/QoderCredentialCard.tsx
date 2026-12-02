@@ -23,7 +23,7 @@ export function QoderCredentialCard({ operations, t }: QoderCredentialCardProps)
     mutating.current = true
     setChanging(true)
     setNotice(undefined)
-    try { const result = await operations.storeRegion(next); setNotice(result.ok ? 'regionChanged' : operationNotice(result.error, 'regionChangeFailed')) }
+    try { const result = await operations.storeSetting('region', next); setNotice(result.ok ? 'regionChanged' : operationNotice(result.error, 'regionChangeFailed')) }
     catch { setNotice('regionChangeFailed') }
     finally { mutating.current = false; setChanging(false) }
   }

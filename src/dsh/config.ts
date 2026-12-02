@@ -4,29 +4,23 @@ import { defaultModelQueueMaxWaitMs } from '../qoder/queue.ts'
 import z from '@deepseek-ai/schemastery'
 import { defaultModels, type QoderCatalogModel } from '../qoder/catalog.ts'
 import type { QoderRegion } from '../qoder/region.ts'
-import { defaultRequestCompression, defaultRequestCompressionMinChars, defaultRequestCompressionLevel, defaultResponseHeaderTimeoutMs, defaultStreamIdleTimeoutMs, type QoderModelTransport } from '../qoder/transport/index.ts'
+import { defaultResponseHeaderTimeoutMs, defaultStreamIdleTimeoutMs, defaultRequestCompression, defaultRequestCompressionMinChars, defaultRequestCompressionLevel, type QoderModelTransport } from '../qoder/transport/index.ts'
+import { QODER_SETTING_DEFAULTS, type QoderClientSettings, type QoderWebSearchMode } from './settings-contract.ts'
 
 export interface QoderModelsByRegion {
   global?: QoderCatalogModel[]
   china?: QoderCatalogModel[]
 }
 
-export type QoderWebSearchMode = 'auto' | 'always' | 'disabled'
-export type { QoderModelTransport }
+export type { QoderClientSettings, QoderModelTransport, QoderWebSearchMode }
 
-export interface Config {
+export interface Config extends QoderClientSettings {
   modelQueueMaxWaitMs?: number
-  region?: QoderRegion
   modelsByRegion?: QoderModelsByRegion
   streamIdleTimeoutMs?: number
   responseHeaderTimeoutMs?: number
   preserveThinking?: boolean
   replaceSystemPrompt?: boolean
-  webSearchMode?: QoderWebSearchMode
-  imageSearchEnabled?: boolean
-  imageGenEnabled?: boolean
-  showModelRates?: boolean
-  showContextSelect?: boolean
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
@@ -68,18 +62,18 @@ const modelsByRegionSchema = z.dict(z.array(catalogModel)) as z<QoderModelsByReg
 export const Config: z<Config> = z.object({
   modelQueueMaxWaitMs: z.number().step(1).min(1).max(2_147_483_647).default(defaultModelQueueMaxWaitMs)
     .description('Maximum cumulative model queue wait in milliseconds; changes apply to new calls'),
-  region: z.union(['global', 'china'] as const).default('global'),
+  region: z.union(['global', 'china'] as const).default(QODER_SETTING_DEFAULTS.region),
   modelsByRegion: modelsByRegionSchema.default({}),
   streamIdleTimeoutMs: z.number().step(1).min(1).default(defaultStreamIdleTimeoutMs),
   responseHeaderTimeoutMs: z.number().step(1).min(1).default(defaultResponseHeaderTimeoutMs),
   preserveThinking: z.boolean().default(true),
   replaceSystemPrompt: z.boolean().default(true),
-  webSearchMode: z.union(['auto', 'always', 'disabled'] as const).default('auto'),
-  imageSearchEnabled: z.boolean().default(true),
-  imageGenEnabled: z.boolean().default(true),
-  showModelRates: z.boolean().default(true)
+  webSearchMode: z.union(['auto', 'always', 'disabled'] as const).default(QODER_SETTING_DEFAULTS.webSearchMode),
+  imageSearchEnabled: z.boolean().default(QODER_SETTING_DEFAULTS.imageSearchEnabled),
+  imageGenEnabled: z.boolean().default(QODER_SETTING_DEFAULTS.imageGenEnabled),
+  showModelRates: z.boolean().default(QODER_SETTING_DEFAULTS.showModelRates)
     .description('Display billing rates and promotion tags in model options; false hides them'),
-  showContextSelect: z.boolean().default(true)
+  showContextSelect: z.boolean().default(QODER_SETTING_DEFAULTS.showContextSelect)
     .description('Display the context tier selector next to the chat input; false hides it'),
   requestCompression: z.boolean().default(defaultRequestCompression),
   requestCompressionMinChars: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(defaultRequestCompressionMinChars),
