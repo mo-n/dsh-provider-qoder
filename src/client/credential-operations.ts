@@ -9,6 +9,11 @@ import type { QoderCatalogEdit, QoderCatalogStatus, QoderSessionTierScope, Qoder
 import type { QoderCredentialCopy } from './locales.ts'
 import type { QoderAuthorizationView } from '../qoder/authorization.ts'
 
+export type QoderStoreSetting = <K extends keyof QoderClientSettings>(
+  key: K,
+  value: NonNullable<QoderClientSettings[K]>,
+) => Promise<OperationResult<void>>
+
 export interface QoderAuthorizationOperations {
   read(region: QoderRegion): Promise<QoderRpcResult<QoderAuthorizationView>>
   begin(region: QoderRegion): Promise<QoderRpcResult<QoderAuthorizationView>>
@@ -26,10 +31,7 @@ export interface QoderCredentialOperations {
   getModelSnapshot(): QoderModelSettingsSnapshot
   subscribeModels(listener: () => void): () => void
   storeModels(region: QoderRegion, models: QoderCatalogModel[]): Promise<OperationResult<void>>
-  storeSetting<K extends keyof QoderClientSettings>(
-    key: K,
-    value: NonNullable<QoderClientSettings[K]>,
-  ): Promise<OperationResult<void>>
+  storeSetting: QoderStoreSetting
   getCatalogEditor?(region: QoderRegion, models: readonly QoderCatalogModel[]): QoderModelCatalogEditor
   refreshCatalog?(region: QoderRegion): Promise<QoderRpcResult<readonly QoderCatalogModel[]>>
   editCatalog?(region: QoderRegion, edit: QoderCatalogEdit): Promise<QoderRpcResult<readonly QoderCatalogModel[]>>

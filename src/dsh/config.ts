@@ -12,7 +12,7 @@ export interface QoderModelsByRegion {
   china?: QoderCatalogModel[]
 }
 
-export type { QoderClientSettings, QoderModelTransport, QoderWebSearchMode }
+export type { QoderModelTransport, QoderWebSearchMode }
 
 export interface Config extends QoderClientSettings {
   modelQueueMaxWaitMs?: number

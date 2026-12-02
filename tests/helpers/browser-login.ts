@@ -5,8 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
-import type { QoderAuthorizationOperations, QoderModelSettingsSnapshot } from '../../src/client/credential-operations.ts'
-import type { QoderClientSettings } from '../../src/dsh/settings-contract.ts'
+import type { QoderAuthorizationOperations, QoderModelSettingsSnapshot, QoderStoreSetting } from '../../src/client/credential-operations.ts'
 import { en } from '../../src/client/locales.ts'
 import type { QoderBrowserLoginProps } from '../../src/client/QoderBrowserLogin.tsx'
 
@@ -27,7 +26,7 @@ export function text(value: unknown): string {
 export async function mountBrowserLogin(operations: QoderAuthorizationOperations, options: {
   popup?: boolean; credentials?: Partial<QoderBrowserLoginProps['credentials']>; onBusyChange?(busy: boolean): void
   card?: boolean; snapshot?(): QoderModelSettingsSnapshot
-  storeSetting?<K extends keyof QoderClientSettings>(key: K, value: NonNullable<QoderClientSettings[K]>): Promise<OperationResult<void>>
+  storeSetting?: QoderStoreSetting
 } = {}) {
   const file = new URL(options.card ? '../../src/client/QoderCredentialCard.tsx' : '../../src/client/QoderBrowserLogin.tsx', import.meta.url)
   const source = ts.transpileModule(await readFile(file, 'utf8'), { compilerOptions: {
