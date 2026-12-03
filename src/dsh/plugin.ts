@@ -102,25 +102,29 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     getImageGenEnabled: () => current().imageGenEnabled ?? true,
     captureHostRun: sessionId => leases.capture(sessionId)?.run,
   })
-  const authorizationTransports = new Map<QoderRegion, NonNullable<QoderTransport['authorization']>>()
+  const authorizationTransports = new Map<
+    QoderRegion,
+    { discovery: boolean; transport: NonNullable<QoderTransport['authorization']> }
+  >()
   authorization = new QoderBrowserAuthorizationManager({
     credentials: ctx.credentials,
     region: initialRegion,
     transport: region => {
-      let transport = authorizationTransports.get(region)
-      if (!transport) {
+      const discovery = current().endpointDiscovery ?? true
+      let cached = authorizationTransports.get(region)
+      if (!cached || cached.discovery !== discovery) {
         const created = createQoderTransport({
           region,
-          endpointDiscovery: current().endpointDiscovery ?? true,
+          endpointDiscovery: discovery,
           logger,
           resolvePat: () => Promise.resolve(''),
           resolveMachineIdentity: () => readQoderUmidCache(region),
         })
-        void created.warmupEndpoints?.()
-        transport = created.authorization!
-        authorizationTransports.set(region, transport)
+        if (discovery) void created.warmupEndpoints?.()
+        cached = { discovery, transport: created.authorization! }
+        authorizationTransports.set(region, cached)
       }
-      return transport
+      return cached.transport
     },
     changed: () => {
       void catalog.refresh()
@@ -166,7 +170,13 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
   })
   const refreshAdapter = (reason: 'settings-binding' | 'settings-changed'): void => {
     const next = resolveConfig()
-    if (runtime.update(next)) authorization.activateRegion(runtime.config.region)
+    if (runtime.update(next)) {
+      const discovery = next.endpointDiscovery ?? true
+      for (const [region, cached] of authorizationTransports) {
+        if (cached.discovery !== discovery) authorizationTransports.delete(region)
+      }
+      authorization.activateRegion(runtime.config.region)
+    }
     catalog.hostChanged(reason, () => {
       adapter.replaceModels(next.models)
       registration.replace([providerQoder])

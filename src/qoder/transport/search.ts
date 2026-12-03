@@ -135,25 +135,30 @@ export class QoderSearchClient {
       query: request.query,
     })
 
+    let dispatched = false
+    let gotHttpStatus = false
     let response: Response
     try {
       const authHeaders = buildAuthHeaders(encodedBody, url, credentials)
+      const headers = {
+        ...authHeaders,
+        ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Accept-Encoding': 'identity',
+      }
+      dispatched = true
       response = await this.fetchImpl(url, {
         method: 'POST',
-        headers: {
-          ...authHeaders,
-          ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'Accept-Encoding': 'identity',
-        },
+        headers,
         body: encodedBody,
         signal: requestSignal,
         ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
       })
+      gotHttpStatus = true
     } catch (error) {
       if (signal?.aborted) throw searchAborted(signal, error)
-      route?.onNetworkFailure?.()
+      if (dispatched && !gotHttpStatus) route?.onNetworkFailure?.()
       if (timeout.aborted || isAbortError(error)) {
         return { retryable: false, reason: 'request timed out' }
       }

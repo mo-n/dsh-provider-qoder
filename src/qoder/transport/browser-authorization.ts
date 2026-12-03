@@ -70,21 +70,24 @@ export class QoderBrowserAuthorization implements QoderAuthorizationTransport {
             const poll = new URL(getQoderDevicePollUrl(this.options.region, endpoint?.origin))
             poll.search = searchParams
             let response: Response
+            let dispatched = false
             let gotHttpStatus = false
             try {
+              const headers = {
+                accept: 'application/json',
+                'user-agent': defaultUserAgent,
+                ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+              }
+              dispatched = true
               // Deliberately exclude this credential-bearing URL from request logging and errors.
               response = await (this.options.fetch ?? fetch)(poll, {
-                headers: {
-                  accept: 'application/json',
-                  'user-agent': defaultUserAgent,
-                  ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
-                },
+                headers,
                 ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
                 signal: AbortSignal.any([combined, AbortSignal.timeout(15_000)]),
               })
               gotHttpStatus = true
             } catch {
-              if (!gotHttpStatus && !combined.aborted) route?.onNetworkFailure?.()
+              if (dispatched && !gotHttpStatus && !combined.aborted) route?.onNetworkFailure?.()
               if (combined.aborted) break
               await delay(this.options.pollIntervalMs ?? 1000, undefined, { signal: combined })
               continue

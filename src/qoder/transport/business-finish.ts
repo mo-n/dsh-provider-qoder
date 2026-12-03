@@ -139,6 +139,8 @@ async function reportQoderBusinessFinish(request: QoderBusinessRequest, end: Qod
   const interrupted = new Promise<never>((_resolve, reject) => { interrupt = () => reject(new Error('deadline')) })
   const timer = setTimeout(() => { controller.abort(); interrupt() }, 10_000)
   let status: number | undefined
+  let dispatched = false
+  let gotHttpStatus = false
   let reason = 'transport'
   const operation = async (): Promise<void> => {
     const identity = request.credentials
@@ -169,16 +171,20 @@ async function reportQoderBusinessFinish(request: QoderBusinessRequest, end: Qod
         reason = 'identity'
         throw new Error('identity')
       }
+      const headers = {
+        ...attributionHeaders(), ...buildAuthHeaders(body, url, { ...credentials, machineID: mid }),
+        ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+        'Content-Type': 'application/json', Accept: 'application/json',
+        'X-Request-Id': rid, 'X-Session-ID': request.sessionId,
+      }
+      dispatched = true
+      gotHttpStatus = false
       const response = await deps.fetch(url, {
         method: 'POST', body, signal: controller.signal,
         ...endpoint !== undefined || deps.inferenceRoute?.rejectRedirects ? { redirect: 'error' } : {},
-        headers: {
-          ...attributionHeaders(), ...buildAuthHeaders(body, url, { ...credentials, machineID: mid }),
-          ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
-          'Content-Type': 'application/json', Accept: 'application/json',
-          'X-Request-Id': rid, 'X-Session-ID': request.sessionId,
-        },
+        headers,
       })
+      gotHttpStatus = true
       status = response.status
       const expired = status === 403 && attempt === 0
         ? await expiredBusinessCredentials(response, controller.signal) : false
@@ -195,7 +201,7 @@ async function reportQoderBusinessFinish(request: QoderBusinessRequest, end: Qod
   try {
     await Promise.race([operation(), interrupted])
   } catch {
-    if (status === undefined && reason !== 'identity') {
+    if (dispatched && !gotHttpStatus && reason !== 'identity') {
       deps.inferenceRoute?.onNetworkFailure?.()
     }
     deps.logger?.warn?.('[Qoder Business] Finish failed', {

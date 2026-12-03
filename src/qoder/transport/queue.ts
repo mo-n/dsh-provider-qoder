@@ -331,21 +331,24 @@ export class ModelQueue {
       for (let attempt = 0; attempt < 2; attempt++) {
         const credentials = await this.options.credentials(attempt > 0, signal)
         checkAbort(signal)
+        let dispatched = false
         let gotHttpStatus = false
         let outcome: { status: number; ok: boolean; body: string }
         try {
           outcome = await bounded(Math.min(30_000, remainingMs), signal, async httpSignal => {
+            const headers = {
+              ...attributionHeaders(),
+              ...buildAuthHeaders(null, url, credentials),
+              ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+              Accept: 'application/json',
+              'Accept-Encoding': 'identity',
+              'X-Request-Id': requestId,
+              'X-Session-ID': this.options.sessionId,
+            }
+            dispatched = true
             const response = await this.options.fetch(url, {
               method: 'GET',
-              headers: {
-                ...attributionHeaders(),
-                ...buildAuthHeaders(null, url, credentials),
-                ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
-                Accept: 'application/json',
-                'Accept-Encoding': 'identity',
-                'X-Request-Id': requestId,
-                'X-Session-ID': this.options.sessionId,
-              },
+              headers,
               signal: httpSignal,
               ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
             })
@@ -353,7 +356,7 @@ export class ModelQueue {
             return { status: response.status, ok: response.ok, body: await readBody(response, httpSignal) }
           })
         } catch (error) {
-          if (!gotHttpStatus && !this.options.signal?.aborted) route?.onNetworkFailure?.()
+          if (dispatched && !gotHttpStatus && !this.options.signal?.aborted) route?.onNetworkFailure?.()
           throw error
         }
         if ((outcome.status === 401 || outcome.status === 403) && attempt === 0) continue
@@ -383,6 +386,7 @@ export class ModelQueue {
   private async release(model: string, elapsedMs: number): Promise<void> {
     const route = this.options.inferenceRoute
     const endpoint = route?.endpoint
+    let dispatched = false
     let gotHttpStatus = false
     try {
       await bounded(3000, undefined, async signal => {
@@ -395,16 +399,18 @@ export class ModelQueue {
           user_id: credentials.userID,
           time_consumed: Math.max(0, Math.round(elapsedMs)),
         }), encodeVersion: '1' })
+        const headers = {
+          ...attributionHeaders(),
+          ...buildAuthHeaders(body, url, credentials),
+          ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Request-Id': randomUUID(),
+        }
+        dispatched = true
         const response = await this.options.fetch(url, {
           method: 'POST',
-          headers: {
-            ...attributionHeaders(),
-            ...buildAuthHeaders(body, url, credentials),
-            ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            'X-Request-Id': randomUUID(),
-          },
+          headers,
           body,
           signal,
           ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
@@ -414,7 +420,7 @@ export class ModelQueue {
         if (!response.ok) throw queueFailure('Qoder lease release failed.')
       })
     } catch {
-      if (!gotHttpStatus) route?.onNetworkFailure?.()
+      if (dispatched && !gotHttpStatus) route?.onNetworkFailure?.()
       this.options.logger?.warn?.('[Qoder Queue] Finish failed; server TTL will release the lease')
     }
   }

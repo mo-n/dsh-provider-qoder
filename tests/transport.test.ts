@@ -532,26 +532,26 @@ test('QoderTransport pins inference endpoint per host run and evicts on network 
   let failNodeA = false
   const chatHosts: string[] = []
   const finishHosts: string[] = []
-  let activeRun: { id: string; end?: () => Promise<void> } | undefined
+  let activeRun: { id: string; onEnd: (listener: (end: { stage: 'complete'; endedAt: number }) => Promise<void>) => void } | undefined
   const listeners = new Map<string, Array<(end: { stage: 'complete'; endedAt: number }) => Promise<void>>>()
+  const makeRun = (id: string) => ({
+    id,
+    onEnd: (listener: (end: { stage: 'complete'; endedAt: number }) => Promise<void>) => {
+      const list = listeners.get(id) ?? []
+      list.push(listener)
+      listeners.set(id, list)
+    },
+  })
 
   const transport = createQoderTransport({
     region: 'global',
     endpointDiscovery: true,
     resolvePat: async () => 'pt-offline',
     resolveMachineId: () => 'offline-machine',
-    captureQueueLeaseOwner: sessionId => {
+    captureQueueLeaseOwner: () => {
       if (!activeRun) return undefined
-      const runId = activeRun.id
       return {
-        run: {
-          id: runId,
-          onEnd: listener => {
-            const list = listeners.get(runId) ?? []
-            list.push(listener)
-            listeners.set(runId, list)
-          },
-        },
+        run: activeRun,
         retain: () => true,
       }
     },
@@ -585,28 +585,32 @@ test('QoderTransport pins inference endpoint per host run and evicts on network 
   })
 
   await transport.warmupEndpoints?.()
-  activeRun = { id: 'run-1' }
+  activeRun = makeRun('run-1')
   for await (const _chunk of transport.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
-  // Expire TTL and trigger SWR refresh while run-1 is still open; step 2 and business/finish must stay pinned to node-a.
+  // Expire TTL and finish SWR refresh while the same run-1 object is still active; step 2 and business/finish must stay pinned to node-a.
   now += 5 * 60_000
+  await transport.warmupEndpoints?.()
   for await (const _chunk of transport.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
-  await new Promise(resolve => setTimeout(resolve, 10))
   for (const listener of listeners.get('run-1') ?? []) await listener({ stage: 'complete', endedAt: now })
   assert.deepEqual(chatHosts, ['node-a.qoder.sh', 'node-a.qoder.sh'])
-  assert.deepEqual(finishHosts, ['node-a.qoder.sh', 'node-a.qoder.sh'])
+  assert.deepEqual(finishHosts, ['node-a.qoder.sh'])
 
   // A new host run picks up the refreshed node-b.
-  activeRun = { id: 'run-2' }
+  activeRun = makeRun('run-2')
   for await (const _chunk of transport.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
   assert.equal(chatHosts[2], 'node-b.qoder.sh')
 
-  // Network failure evicts node-a when active and switches next call to node-b.
+  // Network failure evicts node-a from the discovery cache for new runs while keeping an already-pinned run intact.
   failNodeA = true
+  let pinnedFailureRun = makeRun('run-fail-1')
+  const evictionChatHosts: string[] = []
+  const evictionFinishHosts: string[] = []
   const evictionRun = createQoderTransport({
     region: 'global',
     endpointDiscovery: true,
     resolvePat: async () => 'pt-offline',
     resolveMachineId: () => 'offline-machine',
+    captureQueueLeaseOwner: () => ({ run: pinnedFailureRun, retain: () => true }),
     fetch: async input => {
       const url = new URL(String(input))
       if (url.pathname === '/jarv/api/v1/endpoints/public/encoded') {
@@ -620,13 +624,88 @@ test('QoderTransport pins inference endpoint per host run and evicts on network 
       if (url.pathname === '/algo/api/v1/ping') return new Response(null, { status: 204 })
       if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-offline' })
       if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'offline-user' })
-      if (url.hostname === 'node-a.qoder.sh') throw new TypeError('socket closed')
-      return new Response('data: [DONE]\n\n')
+      if (url.pathname === '/algo/api/v2/service/business/finish') {
+        evictionFinishHosts.push(url.hostname)
+        return Response.json({})
+      }
+      if (url.pathname === '/algo/api/v2/service/pro/sse/agent_chat_generation') {
+        evictionChatHosts.push(url.hostname)
+        if (failNodeA && url.hostname === 'node-a.qoder.sh') throw new TypeError('socket closed')
+        return new Response('data: [DONE]\n\n')
+      }
+      throw new Error(`unexpected URL: ${url.href}`)
     },
   })
   await evictionRun.warmupEndpoints?.()
-  await assert.rejects(() => collectStream(evictionRun), { code: 'TRANSPORT' })
-  await collectStream(evictionRun)
+  await assert.rejects(async () => {
+    for await (const _chunk of evictionRun.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
+  }, { code: 'TRANSPORT' })
+  // Still same run -> stays pinned to node-a (does not split business/finish across nodes).
+  failNodeA = false
+  for await (const _chunk of evictionRun.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
+  for (const listener of listeners.get('run-fail-1') ?? []) await listener({ stage: 'complete', endedAt: now })
+  assert.deepEqual(evictionChatHosts, ['node-a.qoder.sh', 'node-a.qoder.sh'])
+  assert.deepEqual(evictionFinishHosts, ['node-a.qoder.sh'])
+  // New run after eviction uses node-b.
+  pinnedFailureRun = makeRun('run-fail-2')
+  for await (const _chunk of evictionRun.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
+  assert.equal(evictionChatHosts[2], 'node-b.qoder.sh')
+})
+
+test('QoderTransport pins static fallback for an open host run even after warmup completes', async () => {
+  const chatHosts: string[] = []
+  const finishHosts: string[] = []
+  const listeners: Array<(end: { stage: 'complete'; endedAt: number }) => Promise<void>> = []
+  const pendingDiscovery = Promise.withResolvers<Response>()
+  const run1 = {
+    id: 'static-pinned-run',
+    onEnd: (listener: (end: { stage: 'complete'; endedAt: number }) => Promise<void>) => { listeners.push(listener) },
+  }
+  const run2 = {
+    id: 'discovered-run',
+    onEnd: () => {},
+  }
+  let currentRun = run1
+
+  const transport = createQoderTransport({
+    region: 'global',
+    endpointDiscovery: true,
+    resolvePat: async () => 'pt-offline',
+    resolveMachineId: () => 'offline-machine',
+    captureQueueLeaseOwner: () => ({ run: currentRun, retain: () => true }),
+    fetch: async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/jarv/api/v1/endpoints/public/encoded') {
+        return pendingDiscovery.promise
+      }
+      if (url.pathname === '/algo/api/v1/ping') return new Response(null, { status: 204 })
+      if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-offline' })
+      if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'offline-user' })
+      if (url.pathname === '/algo/api/v2/service/business/finish') {
+        finishHosts.push(url.hostname)
+        return Response.json({})
+      }
+      if (url.pathname === '/algo/api/v2/service/pro/sse/agent_chat_generation') {
+        chatHosts.push(url.hostname)
+        return new Response('data: [DONE]\n\n')
+      }
+      throw new Error(`unexpected URL: ${url.href}`)
+    },
+  })
+
+  // Step 1 while discovery is still in flight -> static api3.qoder.sh, pinned to run1.
+  for await (const _chunk of transport.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
+  pendingDiscovery.resolve(Response.json({ inferNodes: [{ url: 'https://route.qoder.sh', type: 'public', region: '3' }] }))
+  await transport.warmupEndpoints?.()
+  // Step 2 on the same run1 must stay on static api3.qoder.sh, and business/finish must also use api3.qoder.sh.
+  for await (const _chunk of transport.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
+  for (const listener of listeners) await listener({ stage: 'complete', endedAt: Date.now() })
+  // Next run2 uses route.qoder.sh.
+  currentRun = run2
+  for await (const _chunk of transport.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
+
+  assert.deepEqual(chatHosts, ['api3.qoder.sh', 'api3.qoder.sh', 'route.qoder.sh'])
+  assert.deepEqual(finishHosts, ['api3.qoder.sh'])
 })
 
 for (const status of [401, 403]) {

@@ -341,18 +341,21 @@ export class QoderImageUploader {
     }
     this.logger?.debug?.('[image-upload] started', details)
 
+    let dispatched = false
     let gotHttpStatus = false
     try {
+      const headers = {
+        ...buildAuthHeaders(signedBody, url, credentials),
+        ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+        'AI-CLIENT-TIMESTAMP': String(Math.floor(this.now() / 1000)),
+        'Content-Type': `multipart/form-data; boundary=${multipart.boundary}`,
+        'Content-Length': String(multipart.body.length),
+        'accept': 'application/json',
+      }
+      dispatched = true
       const response = await this.fetchImpl(url, {
         method: 'PUT',
-        headers: {
-          ...buildAuthHeaders(signedBody, url, credentials),
-          ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
-          'AI-CLIENT-TIMESTAMP': String(Math.floor(this.now() / 1000)),
-          'Content-Type': `multipart/form-data; boundary=${multipart.boundary}`,
-          'Content-Length': String(multipart.body.length),
-          'accept': 'application/json',
-        },
+        headers,
         body: new Uint8Array(multipart.body),
         signal: requestSignal,
         ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
@@ -386,7 +389,7 @@ export class QoderImageUploader {
       })
       return { url: resolved, retryable: false, reason: '' }
     } catch (error) {
-      if (!gotHttpStatus && !signal.aborted) {
+      if (dispatched && !gotHttpStatus && !signal.aborted) {
         route?.onNetworkFailure?.()
       }
       const failureDetails = { requestId, region: this.region, elapsedMs: this.now() - startedAt }

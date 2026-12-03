@@ -263,6 +263,7 @@ export async function openApiJsonRequest<T>(
     : AbortSignal.any([options.signal, timeoutSignal])
   const startedAt = performance.now()
   const endpoint = options.endpointRoute?.endpoint
+  let dispatched = false
   let gotHttpStatus = false
 
   options.logger?.debug?.(`[Qoder ${options.operation}] Requesting`, { url: redactLogUrl(options.url), method })
@@ -286,6 +287,7 @@ export async function openApiJsonRequest<T>(
       bodyText = typeof options.body === 'string' ? options.body : JSON.stringify(options.body)
     }
 
+    dispatched = true
     const response = await fetchImpl(options.url, {
       method,
       headers,
@@ -330,7 +332,7 @@ export async function openApiJsonRequest<T>(
 
     return data as T
   } catch (error: unknown) {
-    if (!gotHttpStatus && !options.signal?.aborted) {
+    if (dispatched && !gotHttpStatus && !options.signal?.aborted) {
       options.endpointRoute?.onNetworkFailure?.()
     }
     if (error instanceof QoderLlmError) throw error

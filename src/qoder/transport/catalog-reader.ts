@@ -39,16 +39,19 @@ export async function fetchQoderModels(
   const fetchImpl = options.fetch ?? globalThis.fetch
   const startedAt = performance.now()
   const deadline = withDeadline(options.signal, options.timeoutMs ?? defaultMetadataTimeoutMs)
+  let dispatched = false
   let gotHttpStatus = false
   options.logger?.debug?.('[Qoder Models] Requesting model catalog', { url })
   try {
+    const headers = {
+      accept: 'application/json',
+      ...buildAuthHeaders(null, url, credentials),
+      ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+    }
+    dispatched = true
     const response = await fetchImpl(url, {
       method: 'GET',
-      headers: {
-        accept: 'application/json',
-        ...buildAuthHeaders(null, url, credentials),
-        ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
-      },
+      headers,
       signal: deadline.signal,
       ...endpoint !== undefined || options.endpointRoute?.rejectRedirects ? { redirect: 'error' } : {},
     })
@@ -80,7 +83,7 @@ export async function fetchQoderModels(
     if (models.length === 0) throw new QoderLlmError('Qoder model discovery returned no enabled models.', 'EMPTY_RESPONSE')
     return models
   } catch (error) {
-    if (!gotHttpStatus && !options.signal?.aborted) {
+    if (dispatched && !gotHttpStatus && !options.signal?.aborted) {
       options.endpointRoute?.onNetworkFailure?.()
     }
     if (error instanceof QoderLlmError) throw error

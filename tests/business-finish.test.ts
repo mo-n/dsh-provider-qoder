@@ -520,3 +520,33 @@ test('business finish forwards optional orphan and feature_switches snapshots wh
   assert.equal('orphan' in (sent[1]?.event_data.business ?? {}), false)
   assert.equal('feature_switches' in (sent[1]?.event_data.business ?? {}), false)
 })
+
+test('business finish evicts discovered endpoint only after fetch is dispatched', async () => {
+  const runs = new QoderQueueLeases()
+  let evictions = 0
+  let failCredentials = true
+  const deps: QoderBusinessFinishDependencies = {
+    region: 'global',
+    inferenceRoute: {
+      endpoint: { origin: 'https://route.qoder.sh', regionHeader: '3' },
+      rejectRedirects: true,
+      onNetworkFailure: () => { evictions++ },
+    },
+    resolveCredentials: async () => {
+      if (failCredentials) throw new Error('credential lease failed')
+      return credentials
+    },
+    fetch: (async () => { throw new TypeError('socket closed') }) as typeof fetch,
+  }
+
+  runs.start('cred-fail-session', 1)
+  retainQoderBusiness(runs.capture('cred-fail-session')?.run, dispatched(), deps)
+  await runs.end('cred-fail-session', 1)
+  assert.equal(evictions, 0)
+
+  failCredentials = false
+  runs.start('fetch-fail-session', 1)
+  retainQoderBusiness(runs.capture('fetch-fail-session')?.run, dispatched(), deps)
+  await runs.end('fetch-fail-session', 1)
+  assert.equal(evictions, 1)
+})

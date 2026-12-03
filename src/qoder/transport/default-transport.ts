@@ -52,7 +52,7 @@ export class DefaultQoderTransport implements QoderTransport {
   private readonly requestCompressionLevel: number
   private readonly modelTransport: QoderModelTransport
   private readonly endpointDiscovery?: QoderInferenceEndpointDiscovery
-  private readonly runInferenceEndpoints = new WeakMap<QoderHostRun, QoderDiscoveredEndpoint>()
+  private readonly runInferenceEndpoints = new WeakMap<QoderHostRun, QoderDiscoveredEndpoint | null>()
   private readonly resolvePat: () => Promise<string>
   private readonly fetchImpl: typeof fetch
   private readonly logger?: QoderLogger
@@ -151,11 +151,13 @@ export class DefaultQoderTransport implements QoderTransport {
   private resolveInferenceRoute(hostRun?: QoderHostRun): QoderEndpointRoute | undefined {
     const discovery = this.endpointDiscovery
     if (!discovery) return undefined
-    let endpoint = hostRun === undefined ? undefined : this.runInferenceEndpoints.get(hostRun)
-    if (endpoint === undefined) {
+    let endpoint: QoderDiscoveredEndpoint | undefined
+    if (hostRun !== undefined && this.runInferenceEndpoints.has(hostRun)) {
+      endpoint = this.runInferenceEndpoints.get(hostRun) ?? undefined
+    } else {
       endpoint = discovery.peek('inference')
-      if (endpoint !== undefined && hostRun !== undefined) {
-        this.runInferenceEndpoints.set(hostRun, endpoint)
+      if (hostRun !== undefined) {
+        this.runInferenceEndpoints.set(hostRun, endpoint ?? null)
       }
     }
     return {
@@ -163,9 +165,6 @@ export class DefaultQoderTransport implements QoderTransport {
       rejectRedirects: true,
       ...endpoint === undefined ? {} : {
         onNetworkFailure: () => {
-          if (hostRun !== undefined && this.runInferenceEndpoints.get(hostRun) === endpoint) {
-            this.runInferenceEndpoints.delete(hostRun)
-          }
           discovery.reportFailure('inference', endpoint)
         },
       },

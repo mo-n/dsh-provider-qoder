@@ -90,28 +90,31 @@ async function post(kind: 'imageSearch' | 'generateImage', outer: Obj, deps: Ima
   for (let attempt = 0; attempt < 2; attempt++) {
     activeSignal.throwIfAborted()
     deps.assertDispatchAllowed?.()
+    let dispatched = false
     let gotHttpStatus = false
     let response: Response
     try {
+      const headers = {
+        ...buildAuthHeaders(body, url, credentials),
+        ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'Accept-Encoding': 'identity',
+        ...requestSetId ? { 'X-RequestSet-ID': requestSetId } : {},
+      }
+      dispatched = true
       const pending = deps.fetch(url, {
         method: 'POST',
         body,
         redirect: 'error',
         signal: activeSignal,
-        headers: {
-          ...buildAuthHeaders(body, url, credentials),
-          ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'Accept-Encoding': 'identity',
-          ...requestSetId ? { 'X-RequestSet-ID': requestSetId } : {},
-        },
+        headers,
       })
       if (business) deps.onBusinessRequest?.({ business, sessionId: String(outer.sessionId), modelKey: 'ge3i', credentials })
       response = await pending
       gotHttpStatus = true
     } catch (error) {
-      if (!gotHttpStatus && !signal?.aborted && !callerSignal?.aborted) {
+      if (dispatched && !gotHttpStatus && !signal?.aborted && !callerSignal?.aborted) {
         route?.onNetworkFailure?.()
       }
       throw error

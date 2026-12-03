@@ -143,6 +143,7 @@ async function* streamAttempt(
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   let chunkCount = 0
   let outputStarted = false
+  let dispatched = false
   let gotHttpStatus = false
   let reqId: ReturnType<typeof qoderRequestId> | undefined
   const startedAt = performance.now()
@@ -189,6 +190,8 @@ async function* streamAttempt(
           }, dependencies.responseHeaderTimeoutMs)
           try {
             dependencies.hostRun?.assertDispatchAllowed?.()
+            dispatched = true
+            gotHttpStatus = false
             const pending = dependencies.fetch(chatUrl, {
               method: 'POST', headers, body: wireBody, signal: requestController.signal,
               ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
@@ -311,7 +314,7 @@ async function* streamAttempt(
     if (options.signal?.aborted) throw aborted('Request was aborted.')
     const elapsedMs = Math.round(performance.now() - startedAt)
     if (headerTimedOut) {
-      route?.onNetworkFailure?.()
+      if (dispatched && !gotHttpStatus) route?.onNetworkFailure?.()
       const failure = new QoderLlmError('Qoder model request exceeded its response header timeout.', 'TIMEOUT')
       dependencies.logger?.error?.('[Qoder Stream] Request failed', redactLogValue(failure), {
         phase: 'header',
@@ -343,7 +346,7 @@ async function* streamAttempt(
       })
       throw error
     }
-    if (!gotHttpStatus) route?.onNetworkFailure?.()
+    if (dispatched && !gotHttpStatus) route?.onNetworkFailure?.()
     const failure = new QoderLlmError('Qoder transport request failed.', 'TRANSPORT', { cause: error })
     dependencies.logger?.error?.('[Qoder Stream] Request failed', redactLogValue(failure), {
       chunkCount,
