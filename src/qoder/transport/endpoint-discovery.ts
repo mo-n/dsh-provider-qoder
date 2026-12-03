@@ -9,6 +9,7 @@ const discoveryTimeoutMs = 5_000
 const probeTimeoutMs = 2_000
 const endpointTtlMs = 5 * 60_000
 const failedDiscoveryTtlMs = 15_000
+const failureReprobeCooldownMs = 15_000
 const maxDiscoveryBytes = 256 * 1024
 const maxProbedCandidates = 8
 const maxRegionHeaderLength = 64
@@ -47,6 +48,7 @@ export type QoderEndpointTopology = Record<QoderEndpointCategory, readonly Qoder
 export interface QoderEndpointDiscoveryOptions {
   readonly region?: QoderRegion
   readonly logger?: QoderLogger
+  readonly probeTimeoutMs?: number
 }
 
 const discoveryPayloadFields: Record<QoderEndpointCategory, string> = {
@@ -58,7 +60,7 @@ const discoveryPayloadFields: Record<QoderEndpointCategory, string> = {
 }
 
 function isDiscoveryOptions(value: QoderEndpointDiscoveryOptions | QoderLogger): value is QoderEndpointDiscoveryOptions {
-  return 'region' in value || 'logger' in value
+  return 'region' in value || 'logger' in value || 'probeTimeoutMs' in value
 }
 
 function endpointKey(endpoint: QoderDiscoveredEndpoint): string {
@@ -146,17 +148,21 @@ export class QoderInferenceEndpointDiscovery {
   private readonly region: QoderRegion
   private readonly discoveryUrl: string
   private readonly logger?: QoderLogger
+  private readonly probeTimeoutMs: number
   private cached?: { topology: QoderEndpointTopology; expiresAt: number }
   private nextRetryAllowedAt = 0
+  private nextFailureReprobeAt = 0
 
   constructor(fetchImpl: typeof fetch, options?: QoderEndpointDiscoveryOptions | QoderLogger) {
     this.fetchImpl = fetchImpl
     if (options && isDiscoveryOptions(options)) {
       this.region = options.region ?? 'global'
       this.logger = options.logger
+      this.probeTimeoutMs = options.probeTimeoutMs ?? probeTimeoutMs
     } else {
       this.region = 'global'
       this.logger = options
+      this.probeTimeoutMs = probeTimeoutMs
     }
     this.discoveryUrl = getQoderPublicEndpointsUrl(this.region)
   }
@@ -200,7 +206,7 @@ export class QoderInferenceEndpointDiscovery {
     return endpoint
   }
 
-  /** Build a route descriptor with redirect protection and failure eviction wired in. */
+  /** Build a route descriptor with redirect protection and throttled failure reprobing wired in. */
   resolveRoute(category: QoderEndpointCategory): QoderEndpointRoute {
     const endpoint = this.peek(category)
     return {
@@ -210,27 +216,31 @@ export class QoderInferenceEndpointDiscovery {
     }
   }
 
-  /** Evict an endpoint that failed at the transport layer and re-warm if the role becomes empty. */
+  /** Trigger a cooldown-throttled background reprobe when a cached endpoint fails at the transport layer. */
   reportFailure(category: QoderEndpointCategory, endpoint: QoderDiscoveredEndpoint): void {
     if (!this.cached) return
-    const current = this.cached.topology[category]
     const targetKey = endpointKey(endpoint)
-    const remaining = current.filter(candidate => endpointKey(candidate) !== targetKey)
-    if (remaining.length === current.length) return
-    this.cached = {
-      ...this.cached,
-      topology: { ...this.cached.topology, [category]: remaining },
+    if (!this.cached.topology[category].some(candidate => endpointKey(candidate) === targetKey)) return
+    const now = Date.now()
+    if (now < this.nextFailureReprobeAt || now < this.nextRetryAllowedAt) {
+      this.logger?.debug?.('[Qoder Endpoint Discovery] Skipping network-failure reprobe during cooldown', {
+        region: this.region,
+        category,
+        origin: endpoint.origin,
+        regionHeader: endpoint.regionHeader,
+        remainingCooldownMs: Math.max(this.nextFailureReprobeAt - now, this.nextRetryAllowedAt - now),
+      })
+      return
     }
-    this.logger?.debug?.('[Qoder Endpoint Discovery] Evicted unhealthy endpoint', {
+    this.nextFailureReprobeAt = now + failureReprobeCooldownMs
+    this.logger?.debug?.('[Qoder Endpoint Discovery] Triggering background reprobe after network failure', {
       region: this.region,
       category,
       origin: endpoint.origin,
       regionHeader: endpoint.regionHeader,
-      remainingCount: remaining.length,
+      cooldownMs: failureReprobeCooldownMs,
     })
-    if (remaining.length === 0 && Date.now() >= this.nextRetryAllowedAt) {
-      void this.runDiscoveryFlight(undefined).catch(() => undefined)
-    }
+    void this.runDiscoveryFlight(undefined).catch(() => undefined)
   }
 
   /** Await discovery on demand and return the preferred healthy endpoint for `category`. */
@@ -388,23 +398,17 @@ export class QoderInferenceEndpointDiscovery {
     signal: AbortSignal,
   ): Promise<QoderEndpointTopology | undefined> {
     const uniqueTargets = new Map<string, QoderDiscoveredEndpoint>()
-    const keyCategories = new Map<string, QoderEndpointCategory[]>()
-    const uncoveredCategories = new Set<QoderEndpointCategory>()
     for (const category of qoderEndpointCategories) {
-      if (eligibleByCategory[category].length > 0) uncoveredCategories.add(category)
       for (const endpoint of eligibleByCategory[category]) {
         const key = endpointKey(endpoint)
         if (!uniqueTargets.has(key)) uniqueTargets.set(key, endpoint)
-        const categories = keyCategories.get(key)
-        if (categories) categories.push(category)
-        else keyCategories.set(key, [category])
       }
     }
     if (uniqueTargets.size === 0) return undefined
     signal.throwIfAborted()
 
     const probeController = new AbortController()
-    const probeSignal = withDeadline(AbortSignal.any([signal, probeController.signal]), probeTimeoutMs).signal
+    const probeSignal = withDeadline(AbortSignal.any([signal, probeController.signal]), this.probeTimeoutMs).signal
     const ranks = new Map<string, number>()
     let nextRank = 0
     try {
@@ -412,10 +416,6 @@ export class QoderInferenceEndpointDiscovery {
         const ok = await this.probe(endpoint, probeSignal)
         if (!ok) return
         ranks.set(key, nextRank++)
-        for (const category of keyCategories.get(key) ?? []) uncoveredCategories.delete(category)
-        if (uncoveredCategories.size === 0 && !probeController.signal.aborted) {
-          probeController.abort('all categories covered')
-        }
       }))
     } finally {
       if (!probeController.signal.aborted) probeController.abort('probe finished')

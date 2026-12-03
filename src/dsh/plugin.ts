@@ -24,6 +24,7 @@ import { redactLogValue } from '../qoder/transport/logging.ts'
 import {
   createQoderTransport,
   readQoderUmidCache,
+  type QoderRunInferenceEndpointPins,
   type QoderTransport,
   type QoderTransportOptions,
 } from '../qoder/transport/index.ts'
@@ -74,12 +75,16 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
   }
 
   let current = (): QoderConfig => baseConfig
-  const createTransport = (value: QoderRuntimeConfig, resolvePat?: () => Promise<string>): QoderTransport => createQoderTransport({
+  const createTransport = (
+    value: QoderRuntimeConfig,
+    overrides?: { resolvePat?: () => Promise<string>; runInferenceEndpoints?: QoderRunInferenceEndpointPins },
+  ): QoderTransport => createQoderTransport({
     ...value,
     enableGlobalLegacyEndpointDiscovery: true,
+    runInferenceEndpoints: overrides?.runInferenceEndpoints,
     resolveMachineIdentity: () => readQoderUmidCache(value.region),
-    resolvePat: resolvePat ?? (() => resolveManagedQoderPat(ctx.credentials)),
-    resolveCredential: resolvePat ? undefined : signal => authorization.lease(value.region, signal),
+    resolvePat: overrides?.resolvePat ?? (() => resolveManagedQoderPat(ctx.credentials)),
+    resolveCredential: overrides?.resolvePat ? undefined : signal => authorization.lease(value.region, signal),
     logger,
     attachments: ctx.attachments,
     onQueueUpdate: queueStatus.update,
@@ -94,7 +99,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     const transport = transportConfig(value)
     return { ...transport, models: modelsFor(value, transport.region), webSearchMode: value.webSearchMode ?? 'auto' }
   }
-  const runtime = new QoderTransportRuntime(current(), createTransport)
+  const runtime = new QoderTransportRuntime(current(), (value, runtimeContext) => createTransport(value, runtimeContext))
   const imageTools = bindQoderImageTools(ctx, {
     logger,
     resolveTransport: () => runtime.transport,
@@ -230,7 +235,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
       const view = await authorization.describe(snapshot.region)
       const managedPat = await resolveManagedQoderPat(ctx.credentials)
       if (view.method !== 'pat' || normalizedPat !== managedPat.trim() || transport !== runtime.transport) {
-        return createTransport(transportConfig(snapshot), () => Promise.resolve(normalizedPat)).discoverModels(signal)
+        return createTransport(transportConfig(snapshot), { resolvePat: () => Promise.resolve(normalizedPat) }).discoverModels(signal)
       }
     }
     return catalog.discover(signal, transport)

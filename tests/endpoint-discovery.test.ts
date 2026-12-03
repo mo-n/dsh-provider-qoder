@@ -69,7 +69,7 @@ test('Global discovery probes all 5 endpoint roles deduplicated in parallel and 
     if (url === sharedPing || url === fastPing) return new Response(null, { status: 204 })
     assert.equal(url, ping)
     return new Response(null, { status: headers.get('X-Qoder-Region') === '2' ? 503 : 204 })
-  })
+  }, { probeTimeoutMs: 50 })
 
   assert.deepEqual(await endpoints.resolve(), route)
   assert.deepEqual(await endpoints.resolve(undefined, 'openapi'), { origin: 'https://center.qoder.sh', regionHeader: '2' })
@@ -134,21 +134,24 @@ test('Non-blocking peek returns static fallback before warmup and uses SWR after
   assert.deepEqual(endpoints.peek('inference'), { origin: 'https://second.qoder.sh', regionHeader: '2' })
 })
 
-test('Runtime network failure evicts unhealthy endpoint and triggers background rediscovery when empty', async t => {
+test('Runtime network failure triggers cooldown-throttled reprobe without local eviction', async t => {
   let now = 1_000_000
   t.mock.method(Date, 'now', () => now)
   let refreshes = 0
+  let failNodeAPing = false
   const endpoints = new QoderInferenceEndpointDiscovery(async input => {
-    if (String(input) === discoveryUrl) {
+    const url = String(input)
+    if (url === discoveryUrl) {
       refreshes++
       return Response.json({
-        inferNodes: refreshes === 1
-          ? [
-              { url: 'https://node-a.qoder.sh', region: 1, type: 'public' },
-              { url: 'https://node-b.qoder.sh', region: 2, type: 'public' },
-            ]
-          : [{ url: 'https://node-c.qoder.sh', region: 3, type: 'public' }],
+        inferNodes: [
+          { url: 'https://node-a.qoder.sh', region: 1, type: 'public' },
+          { url: 'https://node-b.qoder.sh', region: 2, type: 'public' },
+        ],
       })
+    }
+    if (failNodeAPing && url === 'https://node-a.qoder.sh/algo/api/v1/ping') {
+      return new Response(null, { status: 503 })
     }
     return new Response(null, { status: 204 })
   })
@@ -156,16 +159,66 @@ test('Runtime network failure evicts unhealthy endpoint and triggers background 
   await endpoints.warmup()
   const firstRoute = endpoints.resolveRoute('inference')
   assert.deepEqual(firstRoute.endpoint, { origin: 'https://node-a.qoder.sh', regionHeader: '1' })
+
+  // Transient failure: node-a stays in cache synchronously, background reprobe runs once, and cooldown throttles repeats.
   firstRoute.onNetworkFailure?.()
-
-  const secondRoute = endpoints.resolveRoute('inference')
-  assert.deepEqual(secondRoute.endpoint, { origin: 'https://node-b.qoder.sh', regionHeader: '2' })
-  assert.equal(refreshes, 1)
-
-  secondRoute.onNetworkFailure?.()
+  assert.deepEqual(endpoints.peek('inference'), { origin: 'https://node-a.qoder.sh', regionHeader: '1' })
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(refreshes, 2)
-  assert.deepEqual(endpoints.peek('inference'), { origin: 'https://node-c.qoder.sh', regionHeader: '3' })
+  assert.deepEqual(endpoints.peek('inference'), { origin: 'https://node-a.qoder.sh', regionHeader: '1' })
+
+  firstRoute.onNetworkFailure?.()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(refreshes, 2)
+
+  // Real outage after the 15s cooldown: failing node-a's ping promotes node-b without waiting for the 5-minute TTL.
+  now += 15_000
+  failNodeAPing = true
+  firstRoute.onNetworkFailure?.()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(refreshes, 3)
+  assert.deepEqual(endpoints.peek('inference'), { origin: 'https://node-b.qoder.sh', regionHeader: '2' })
+})
+
+test('Global discovery keeps healthy backup candidates instead of aborting remaining probes after the first match', async () => {
+  const debugLogs: Array<[string, Record<string, unknown>]> = []
+  let backupAbortedDuringProbe: boolean | undefined
+  const endpoints = new QoderInferenceEndpointDiscovery(async (input, init) => {
+    const url = String(input)
+    if (url === discoveryUrl) {
+      return Response.json({
+        inferNodes: [
+          { url: 'https://fast.qoder.sh', region: 1, type: 'public' },
+          { url: 'https://backup.qoder.sh', region: 2, type: 'public' },
+        ],
+      })
+    }
+    if (url === 'https://backup.qoder.sh/algo/api/v1/ping') {
+      await new Promise(resolve => setTimeout(resolve, 15))
+      backupAbortedDuringProbe = Boolean(init?.signal?.aborted)
+      return new Response(null, { status: backupAbortedDuringProbe ? 503 : 204 })
+    }
+    return new Response(null, { status: 204 })
+  }, {
+    probeTimeoutMs: 100,
+    logger: {
+      debug: (message: string, details?: unknown) => {
+        debugLogs.push([message, (details ?? {}) as Record<string, unknown>])
+      },
+    },
+  })
+
+  assert.deepEqual(await endpoints.resolve(), { origin: 'https://fast.qoder.sh', regionHeader: '1' })
+  assert.equal(backupAbortedDuringProbe, false)
+  const probeLogs = debugLogs.filter(([message]) => message === '[Qoder Endpoint Discovery] Probe completed')
+  assert.equal(probeLogs.length, 2)
+  assert.equal(probeLogs.every(([, details]) => details.ok === true), true)
+  const selectedLog = debugLogs.find(([message]) => message === '[Qoder Endpoint Discovery] Selected inference endpoint')?.[1]
+  const topology = selectedLog?.topology as { inference: Array<{ origin: string; regionHeader: string }> }
+  assert.deepEqual(topology.inference, [
+    { origin: 'https://fast.qoder.sh', regionHeader: '1' },
+    { origin: 'https://backup.qoder.sh', regionHeader: '2' },
+  ])
 })
 
 test('Global discovery selects a healthy later candidate even when earlier candidates stall', { timeout: 1_000 }, async () => {
@@ -187,7 +240,7 @@ test('Global discovery selects a healthy later candidate even when earlier candi
     }
     assert.equal(url, 'https://healthy.qoder.sh/algo/api/v1/ping')
     return new Response(null, { status: 204 })
-  })
+  }, { probeTimeoutMs: 50 })
 
   assert.deepEqual(await endpoints.resolve(), {
     origin: 'https://healthy.qoder.sh',

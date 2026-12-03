@@ -23,7 +23,7 @@ import type { QoderImageSearchRequest, QoderImageSearchResult, QoderImageGenerat
 import { QoderSearchClient } from './search.ts'
 import type { WebSearchRequest, WebSearchResult } from '@deepseek-ai/dsh-web'
 import type { QoderAccountInfo } from '../account.ts'
-import type { QoderModelTransport, QoderTransport, QoderTransportOptions } from './index.ts'
+import type { QoderModelTransport, QoderRunInferenceEndpointPins, QoderTransport, QoderTransportOptions } from './index.ts'
 import { streamQoderChat } from './chat.ts'
 import { QoderBrowserAuthorization } from './browser-authorization.ts'
 import type { QoderCredentialLease } from '../authorization.ts'
@@ -52,7 +52,7 @@ export class DefaultQoderTransport implements QoderTransport {
   private readonly requestCompressionLevel: number
   private readonly modelTransport: QoderModelTransport
   private readonly endpointDiscovery?: QoderInferenceEndpointDiscovery
-  private readonly runInferenceEndpoints = new WeakMap<QoderHostRun, QoderDiscoveredEndpoint | null>()
+  private readonly runInferenceEndpoints: QoderRunInferenceEndpointPins
   private readonly resolvePat: () => Promise<string>
   private readonly fetchImpl: typeof fetch
   private readonly logger?: QoderLogger
@@ -89,6 +89,7 @@ export class DefaultQoderTransport implements QoderTransport {
     this.includeEnterpriseByok = options.includeEnterpriseByok
     this.fetchImpl = options.fetch ?? globalThis.fetch
     this.logger = options.logger
+    this.runInferenceEndpoints = options.runInferenceEndpoints ?? new WeakMap<QoderHostRun, QoderDiscoveredEndpoint | null>()
     const discoveryEnabled = options.endpointDiscovery === true
       || (options.endpointDiscovery !== false && options.enableGlobalLegacyEndpointDiscovery === true)
     if (discoveryEnabled) {
