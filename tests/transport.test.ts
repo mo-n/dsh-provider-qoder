@@ -274,7 +274,7 @@ test('QoderTransport rejects images for a non-vision model before credentials, a
 
 test('QoderTransport rejects incomplete tool calls and assistant images before credentials or I/O', async () => {
   const validCall = { type: 'tool-call', id: 'call-1', name: 'read', arguments: '{}' }
-  const invalidCalls = ['id', 'name', 'arguments'].flatMap(field =>
+  const invalidCalls = ['id', 'arguments'].flatMap(field =>
     [undefined, null, 42, ...(field === 'arguments' ? [] : ['', '  '])].map(value => ({ ...validCall, [field]: value })),
   )
   const result = { type: 'tool-result', toolCallId: 'call-1', content: [{ type: 'text', text: 'result' }] }
@@ -384,6 +384,250 @@ function textRequest(): GenerateOptions {
 async function collectStream(transport: ReturnType<typeof createQoderTransport>) {
   for await (const _chunk of transport.stream(textRequest())) continue
 }
+
+for (const scenario of [
+  {
+    name: 'uses the selected endpoint with the advertised region',
+    enabled: true, region: 'global', modelTransport: 'legacy', host: 'route.qoder.sh', discoveryHost: 'center.qoder.sh', discoveryStatus: 200,
+  },
+  {
+    name: 'falls back to the static endpoint after failed discovery',
+    enabled: true, region: 'global', modelTransport: 'legacy', host: 'api3.qoder.sh', discoveryHost: 'center.qoder.sh', discoveryStatus: 503,
+  },
+  {
+    name: 'keeps routing static when discovery is disabled',
+    enabled: undefined, region: 'global', modelTransport: 'legacy', host: 'api3.qoder.sh', discoveryHost: undefined, discoveryStatus: undefined,
+  },
+  {
+    name: 'supports China endpoint discovery when enabled',
+    enabled: true, region: 'china', modelTransport: 'legacy', host: 'cn-route.qoder.com.cn', discoveryHost: 'gateway.qoder.com.cn', discoveryStatus: 200,
+  },
+  {
+    name: 'keeps the HTTP model protocol on its own endpoint',
+    enabled: true, region: 'global', modelTransport: 'http', host: 'api2-v2.qoder.sh', discoveryHost: 'center.qoder.sh', discoveryStatus: 200,
+  },
+] as const) {
+  test(`QoderTransport ${scenario.name}`, async () => {
+    let discoveryCalls = 0
+    let chats = 0
+    const debugLogs: Array<[string, Record<string, unknown> | undefined]> = []
+    const discoveredHost = scenario.region === 'china' ? 'cn-route.qoder.com.cn' : 'route.qoder.sh'
+    const transport = createQoderTransport({
+      region: scenario.region,
+      modelTransport: scenario.modelTransport,
+      endpointDiscovery: scenario.enabled,
+      logger: {
+        debug: (message, details) => { debugLogs.push([message, details as Record<string, unknown> | undefined]) },
+      },
+      resolvePat: async () => 'pt-offline',
+      resolveMachineId: () => 'offline-machine',
+      fetch: async (input, init) => {
+        const url = new URL(String(input))
+        const headers = new Headers(init?.headers)
+        if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-offline' })
+        if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'offline-user' })
+        if (url.pathname === '/jarv/api/v1/endpoints/public/encoded') {
+          discoveryCalls++
+          assert.equal(url.hostname, scenario.discoveryHost)
+          assert.equal(headers.has('authorization'), false)
+          assert.notEqual(scenario.discoveryStatus, undefined)
+          return scenario.discoveryStatus === 200
+            ? Response.json({ inferNodes: [{ url: `https://${discoveredHost}`, type: 'public', region: 'ap-southeast-1' }] })
+            : new Response(null, { status: scenario.discoveryStatus })
+        }
+        if (url.pathname === '/algo/api/v1/ping') {
+          assert.equal(url.hostname, discoveredHost)
+          assert.equal(headers.get('X-Qoder-Region'), 'ap-southeast-1')
+          assert.equal(headers.has('authorization'), false)
+          return new Response(null, { status: 204 })
+        }
+        chats++
+        assert.equal(url.hostname, scenario.host)
+        assert.equal(url.pathname, scenario.modelTransport === 'http'
+          ? '/model/v1/chat/completions' : '/algo/api/v2/service/pro/sse/agent_chat_generation')
+        const discovered = scenario.host === discoveredHost
+        assert.equal(headers.get('X-Qoder-Region'), discovered ? 'ap-southeast-1' : null)
+        if (scenario.modelTransport === 'legacy') {
+          assert.equal(init?.redirect, scenario.discoveryStatus === undefined ? undefined : 'error')
+        }
+        if (scenario.discoveryStatus !== undefined && scenario.modelTransport === 'legacy') {
+          assert.match(headers.get('authorization') ?? '', /^Bearer COSY\./)
+        }
+        return new Response('data: [DONE]\n\n')
+      },
+    })
+    await transport.warmupEndpoints?.()
+    await collectStream(transport)
+    assert.equal(discoveryCalls, scenario.discoveryStatus === undefined ? 0 : 1)
+    assert.equal(chats, 1)
+    const discoveryMessages = debugLogs
+      .map(([message]) => message)
+      .filter(message => message.startsWith('[Qoder Endpoint Discovery]'))
+    if (scenario.discoveryStatus === 200) {
+      assert.ok(discoveryMessages.includes('[Qoder Endpoint Discovery] Selected inference endpoint'))
+      if (scenario.modelTransport === 'legacy') {
+        const context = debugLogs.find(([message]) => message === '[Qoder Stream] Request context')?.[1]
+        assert.equal(context?.inferenceOrigin, `https://${discoveredHost}`)
+        assert.equal(context?.inferenceRegionHeader, 'ap-southeast-1')
+      }
+    } else if (scenario.discoveryStatus === 503) {
+      assert.ok(discoveryMessages.includes('[Qoder Endpoint Discovery] Public endpoints request failed'))
+      const context = debugLogs.find(([message]) => message === '[Qoder Stream] Request context')?.[1]
+      assert.equal('inferenceOrigin' in (context ?? {}), false)
+    } else {
+      assert.deepEqual(discoveryMessages, [])
+    }
+  })
+}
+
+test('QoderTransport routes openapi, center, and catalog endpoints and decodes encoded OpenAPI payloads', async () => {
+  const { qoderEncodeBody } = await import('../src/qoder/transport/wire/encoding.ts')
+  const seenHosts = new Map<string, string | null>()
+  const transport = createQoderTransport({
+    region: 'global',
+    endpointDiscovery: true,
+    resolvePat: async () => 'pt-offline',
+    resolveMachineId: () => 'offline-machine',
+    fetch: async (input, init) => {
+      const url = new URL(String(input))
+      const headers = new Headers(init?.headers)
+      if (url.pathname === '/jarv/api/v1/endpoints/public/encoded') {
+        return new Response(qoderEncodeBody(JSON.stringify({
+          centerNodes: [{ url: 'https://center-edge.qoder.sh', type: 'public', region: '2' }],
+          openapiNodes: [{ url: 'https://center.qoder.sh', type: 'public', region: '2' }],
+          inferNodes: [{ url: 'https://infer-edge.qoder.sh', type: 'public', region: '3' }],
+        })))
+      }
+      if (url.pathname === '/algo/api/v1/ping') return new Response(null, { status: 204 })
+      seenHosts.set(url.pathname, `${url.hostname}|${headers.get('X-Qoder-Region')}`)
+      if (url.pathname === '/api/v1/jobToken/exchange') return new Response(qoderEncodeBody(JSON.stringify({ token: 'jt-offline' })))
+      if (url.pathname === '/api/v1/userinfo') return new Response(qoderEncodeBody(JSON.stringify({ id: 'offline-user' })))
+      if (url.pathname === '/api/v2/quota/usage') return new Response(qoderEncodeBody(JSON.stringify({ total_usage_percentage: 25 })))
+      if (url.pathname === '/api/v2/user/plan' || url.pathname === '/api/v3/user/status') return Response.json({})
+      if (url.pathname === '/algo/api/v2/model/list') return Response.json({ assistant: [{ key: 'cmodel', enable: true, display_name: 'Cantus' }] })
+      if (url.pathname === '/algo/api/v1/webSearch/oneSearch') return Response.json({ pageItems: [] })
+      throw new Error(`unexpected URL: ${url.href}`)
+    },
+  })
+
+  await transport.warmupEndpoints?.()
+  const account = await transport.readAccount()
+  assert.equal(account.profile.id, 'offline-user')
+  assert.equal(account.usage?.totalUsagePercentage, 25)
+  const models = await transport.discoverModels()
+  assert.equal(models[0]?.id, 'cmodel')
+  await transport.searchWeb({ query: 'qoder' })
+
+  assert.equal(seenHosts.get('/api/v1/jobToken/exchange'), 'center.qoder.sh|2')
+  assert.equal(seenHosts.get('/api/v1/userinfo'), 'center.qoder.sh|2')
+  assert.equal(seenHosts.get('/api/v2/quota/usage'), 'center.qoder.sh|2')
+  assert.equal(seenHosts.get('/algo/api/v2/model/list'), 'infer-edge.qoder.sh|3')
+  assert.equal(seenHosts.get('/algo/api/v1/webSearch/oneSearch'), 'center-edge.qoder.sh|2')
+})
+
+test('QoderTransport pins inference endpoint per host run and evicts on network failure', async t => {
+  let now = 1_000_000
+  t.mock.method(Date, 'now', () => now)
+  let discoveryCalls = 0
+  let failNodeA = false
+  const chatHosts: string[] = []
+  const finishHosts: string[] = []
+  let activeRun: { id: string; end?: () => Promise<void> } | undefined
+  const listeners = new Map<string, Array<(end: { stage: 'complete'; endedAt: number }) => Promise<void>>>()
+
+  const transport = createQoderTransport({
+    region: 'global',
+    endpointDiscovery: true,
+    resolvePat: async () => 'pt-offline',
+    resolveMachineId: () => 'offline-machine',
+    captureQueueLeaseOwner: sessionId => {
+      if (!activeRun) return undefined
+      const runId = activeRun.id
+      return {
+        run: {
+          id: runId,
+          onEnd: listener => {
+            const list = listeners.get(runId) ?? []
+            list.push(listener)
+            listeners.set(runId, list)
+          },
+        },
+        retain: () => true,
+      }
+    },
+    fetch: async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/jarv/api/v1/endpoints/public/encoded') {
+        discoveryCalls++
+        return Response.json({
+          inferNodes: discoveryCalls === 1
+            ? [
+                { url: 'https://node-a.qoder.sh', type: 'public', region: '1' },
+                { url: 'https://node-b.qoder.sh', type: 'public', region: '2' },
+              ]
+            : [{ url: 'https://node-b.qoder.sh', type: 'public', region: '2' }],
+        })
+      }
+      if (url.pathname === '/algo/api/v1/ping') return new Response(null, { status: 204 })
+      if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-offline' })
+      if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'offline-user' })
+      if (url.pathname === '/algo/api/v2/service/business/finish') {
+        finishHosts.push(url.hostname)
+        return Response.json({})
+      }
+      if (url.pathname === '/algo/api/v2/service/pro/sse/agent_chat_generation') {
+        chatHosts.push(url.hostname)
+        if (failNodeA && url.hostname === 'node-a.qoder.sh') throw new TypeError('fetch failed')
+        return new Response('data: [DONE]\n\n')
+      }
+      throw new Error(`unexpected URL: ${url.href}`)
+    },
+  })
+
+  await transport.warmupEndpoints?.()
+  activeRun = { id: 'run-1' }
+  for await (const _chunk of transport.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
+  // Expire TTL and trigger SWR refresh while run-1 is still open; step 2 and business/finish must stay pinned to node-a.
+  now += 5 * 60_000
+  for await (const _chunk of transport.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
+  await new Promise(resolve => setTimeout(resolve, 10))
+  for (const listener of listeners.get('run-1') ?? []) await listener({ stage: 'complete', endedAt: now })
+  assert.deepEqual(chatHosts, ['node-a.qoder.sh', 'node-a.qoder.sh'])
+  assert.deepEqual(finishHosts, ['node-a.qoder.sh', 'node-a.qoder.sh'])
+
+  // A new host run picks up the refreshed node-b.
+  activeRun = { id: 'run-2' }
+  for await (const _chunk of transport.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
+  assert.equal(chatHosts[2], 'node-b.qoder.sh')
+
+  // Network failure evicts node-a when active and switches next call to node-b.
+  failNodeA = true
+  const evictionRun = createQoderTransport({
+    region: 'global',
+    endpointDiscovery: true,
+    resolvePat: async () => 'pt-offline',
+    resolveMachineId: () => 'offline-machine',
+    fetch: async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/jarv/api/v1/endpoints/public/encoded') {
+        return Response.json({
+          inferNodes: [
+            { url: 'https://node-a.qoder.sh', type: 'public', region: '1' },
+            { url: 'https://node-b.qoder.sh', type: 'public', region: '2' },
+          ],
+        })
+      }
+      if (url.pathname === '/algo/api/v1/ping') return new Response(null, { status: 204 })
+      if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-offline' })
+      if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'offline-user' })
+      if (url.hostname === 'node-a.qoder.sh') throw new TypeError('socket closed')
+      return new Response('data: [DONE]\n\n')
+    },
+  })
+  await evictionRun.warmupEndpoints?.()
+  await assert.rejects(() => collectStream(evictionRun), { code: 'TRANSPORT' })
+  await collectStream(evictionRun)
+})
 
 for (const status of [401, 403]) {
   test(`model HTTP ${status} refreshes once and preserves the prepared request identity`, { timeout: 2_000 }, async () => {

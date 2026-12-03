@@ -13,6 +13,7 @@
 import crypto from 'node:crypto'
 import type { RequestImageAttachment } from '@deepseek-ai/dsh-attachment'
 import { QoderLlmError } from '../errors.ts'
+import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { getQoderImageUploadUrl, type QoderRegion } from './endpoints.ts'
 import { redactLogValue, type QoderLogger } from './logging.ts'
 import { defaultMaxJsonBytes, readLimitedText, SingleFlight } from './request.ts'
@@ -51,6 +52,7 @@ export interface QoderImageUploaderOptions {
   maxConcurrency?: number
   /** Re-resolve credentials after the center service rejects the current ones. */
   refreshCredentials?: (rejected: CosyCredentials, signal?: AbortSignal) => Promise<CosyCredentials>
+  resolveCenterRoute?: () => QoderEndpointRoute | undefined
   now?: () => number
 }
 
@@ -136,6 +138,7 @@ export class QoderImageUploader {
   private readonly cacheCapacity: number
   private readonly maxConcurrency: number
   private readonly refreshCredentials?: (rejected: CosyCredentials, signal?: AbortSignal) => Promise<CosyCredentials>
+  private readonly resolveCenterRoute?: () => QoderEndpointRoute | undefined
   private readonly now: () => number
   private active = 0
   private readonly queue: Array<() => void> = []
@@ -149,6 +152,7 @@ export class QoderImageUploader {
     this.cacheCapacity = options.cacheCapacity ?? defaultImageUrlCacheCapacity
     this.maxConcurrency = options.maxConcurrency ?? defaultImageUploadConcurrency
     this.refreshCredentials = options.refreshCredentials
+    this.resolveCenterRoute = options.resolveCenterRoute
     this.now = options.now ?? Date.now
   }
 
@@ -317,7 +321,9 @@ export class QoderImageUploader {
     signal: AbortSignal,
   ): Promise<{ url?: string; retryable: boolean; reason: string }> {
     const requestId = crypto.randomUUID().replaceAll('-', '')
-    const url = getQoderImageUploadUrl(this.region, requestId)
+    const route = this.resolveCenterRoute?.()
+    const endpoint = route?.endpoint
+    const url = getQoderImageUploadUrl(this.region, requestId, endpoint?.origin)
     const multipart = buildQoderImageMultipart(image.data, image.mediaType)
     // The Qoder client signs the body *length*, not the body: prepareRequest
     // receives String(body.length). Signing raw multipart bytes would corrupt
@@ -335,11 +341,13 @@ export class QoderImageUploader {
     }
     this.logger?.debug?.('[image-upload] started', details)
 
+    let gotHttpStatus = false
     try {
       const response = await this.fetchImpl(url, {
         method: 'PUT',
         headers: {
           ...buildAuthHeaders(signedBody, url, credentials),
+          ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
           'AI-CLIENT-TIMESTAMP': String(Math.floor(this.now() / 1000)),
           'Content-Type': `multipart/form-data; boundary=${multipart.boundary}`,
           'Content-Length': String(multipart.body.length),
@@ -347,7 +355,9 @@ export class QoderImageUploader {
         },
         body: new Uint8Array(multipart.body),
         signal: requestSignal,
+        ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
       })
+      gotHttpStatus = true
       this.logger?.debug?.('[image-upload] response received', {
         requestId,
         status: response.status,
@@ -376,6 +386,9 @@ export class QoderImageUploader {
       })
       return { url: resolved, retryable: false, reason: '' }
     } catch (error) {
+      if (!gotHttpStatus && !signal.aborted) {
+        route?.onNetworkFailure?.()
+      }
       const failureDetails = { requestId, region: this.region, elapsedMs: this.now() - startedAt }
       if (signal.aborted) {
         this.logger?.debug?.('[image-upload] aborted', failureDetails)

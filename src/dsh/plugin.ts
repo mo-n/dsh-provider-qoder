@@ -76,6 +76,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
   let current = (): QoderConfig => baseConfig
   const createTransport = (value: QoderRuntimeConfig, resolvePat?: () => Promise<string>): QoderTransport => createQoderTransport({
     ...value,
+    enableGlobalLegacyEndpointDiscovery: true,
     resolveMachineIdentity: () => readQoderUmidCache(value.region),
     resolvePat: resolvePat ?? (() => resolveManagedQoderPat(ctx.credentials)),
     resolveCredential: resolvePat ? undefined : signal => authorization.lease(value.region, signal),
@@ -108,11 +109,15 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     transport: region => {
       let transport = authorizationTransports.get(region)
       if (!transport) {
-        transport = createQoderTransport({
+        const created = createQoderTransport({
           region,
+          endpointDiscovery: current().endpointDiscovery ?? true,
+          logger,
           resolvePat: () => Promise.resolve(''),
           resolveMachineIdentity: () => readQoderUmidCache(region),
-        }).authorization!
+        })
+        void created.warmupEndpoints?.()
+        transport = created.authorization!
         authorizationTransports.set(region, transport)
       }
       return transport

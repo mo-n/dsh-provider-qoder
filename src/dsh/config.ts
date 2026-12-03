@@ -31,6 +31,7 @@ export interface Config {
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
   modelTransport?: QoderModelTransport
+  endpointDiscovery?: boolean
 }
 
 const catalogModel = z.object({
@@ -84,6 +85,8 @@ export const Config: z<Config> = z.object({
   requestCompressionMinChars: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(defaultRequestCompressionMinChars),
   requestCompressionLevel: z.number().step(1).min(1).max(22).default(defaultRequestCompressionLevel),
   modelTransport: z.union(['http', 'legacy'] as const).default('legacy'),
+  endpointDiscovery: z.boolean().default(true)
+    .description('Discover and health-probe Qoder public service endpoints without blocking requests'),
 })
 
 // DSH profile configuration is live; direct apply calls can also pass plain config.

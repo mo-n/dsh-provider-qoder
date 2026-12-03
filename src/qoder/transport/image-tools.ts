@@ -9,7 +9,8 @@ import { QoderLlmError } from '../errors.ts'
 import { imageFailureDetails, QoderImageDeliveryError, QoderImageSearchError, type QoderImageGenerationRequest, type QoderImageGenerationResult, type QoderImageSearchRequest, type QoderImageSearchResult, type QoderImageSearchItem } from '../images.ts'
 import type { QoderLogger } from './logging.ts'
 import { imageResponseDiagnostic, inspectImageUrl } from './image-diagnostics.ts'
-import { resolveQoderEndpoints, type QoderRegion } from './endpoints.ts'
+import type { QoderEndpointRoute } from './endpoint-discovery.ts'
+import { getQoderImageToolUrl, type QoderRegion } from './endpoints.ts'
 import { buildAuthHeaders, type CosyCredentials } from './wire/cosy.ts'
 import { qoderEncodeBody } from './wire/encoding.ts'
 import { qoderTurnTracker, qoderSessionId } from './wire/prepare.ts'
@@ -60,6 +61,7 @@ export interface ImageToolDependencies {
   logger?: QoderLogger
   fetch: typeof fetch
   region: QoderRegion
+  endpointRoute?: QoderEndpointRoute
   assertDispatchAllowed?: () => void
   onBusinessRequest?: (request: QoderBusinessRequest) => void
   resolveCredentials: (signal?: AbortSignal) => Promise<CosyCredentials>
@@ -72,25 +74,48 @@ export interface ImageToolDependencies {
   /** Inject only in offline tests; default download pins a verified public DNS answer. */
   download?: (url: string, init: RequestInit, addresses: readonly string[]) => Promise<Response>
 }
-export function imageToolUrl(region: QoderRegion, kind: 'imageSearch' | 'generateImage'): string {
+export function imageToolUrl(region: QoderRegion, kind: 'imageSearch' | 'generateImage', origin?: string): string {
   // WASM normalizes an existing /algo prefix instead of prepending it twice.
-  return `${resolveQoderEndpoints(region).baseUrl}algo/api/v2/service/pro/${kind}?Encode=1`
+  return getQoderImageToolUrl(region, kind, origin)
 }
 async function post(kind: 'imageSearch' | 'generateImage', outer: Obj, deps: ImageToolDependencies, signal?: AbortSignal, requestSetId?: string, callerSignal?: AbortSignal, business?: QoderBusiness): Promise<unknown> {
   const timeout = AbortSignal.timeout(deps.timeoutMs ?? (kind === 'generateImage' ? 180_000 : 30_000))
   const activeSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
   activeSignal.throwIfAborted()
   const body = qoderEncodeBody(JSON.stringify(outer))
-  const url = imageToolUrl(deps.region, kind)
+  const route = deps.endpointRoute
+  const endpoint = route?.endpoint
+  const url = imageToolUrl(deps.region, kind, endpoint?.origin)
   let credentials = await deps.resolveCredentials(activeSignal)
   for (let attempt = 0; attempt < 2; attempt++) {
     activeSignal.throwIfAborted()
     deps.assertDispatchAllowed?.()
-    const pending = deps.fetch(url, { method: 'POST', body, redirect: 'error', signal: activeSignal,
-      headers: { ...buildAuthHeaders(body, url, credentials), 'Content-Type': 'application/json', Accept: 'application/json', 'Accept-Encoding': 'identity',
-        ...requestSetId ? { 'X-RequestSet-ID': requestSetId } : {} } })
-    if (business) deps.onBusinessRequest?.({ business, sessionId: String(outer.sessionId), modelKey: 'ge3i', credentials })
-    const response = await pending
+    let gotHttpStatus = false
+    let response: Response
+    try {
+      const pending = deps.fetch(url, {
+        method: 'POST',
+        body,
+        redirect: 'error',
+        signal: activeSignal,
+        headers: {
+          ...buildAuthHeaders(body, url, credentials),
+          ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'Accept-Encoding': 'identity',
+          ...requestSetId ? { 'X-RequestSet-ID': requestSetId } : {},
+        },
+      })
+      if (business) deps.onBusinessRequest?.({ business, sessionId: String(outer.sessionId), modelKey: 'ge3i', credentials })
+      response = await pending
+      gotHttpStatus = true
+    } catch (error) {
+      if (!gotHttpStatus && !signal?.aborted && !callerSignal?.aborted) {
+        route?.onNetworkFailure?.()
+      }
+      throw error
+    }
     if (kind === 'generateImage') deps.logger?.debug?.('[Qoder Image] Generation response headers', { requestId: outer.requestId, status: response.status, attempt: attempt + 1 })
     if (!response.ok) {
       if (kind === 'imageSearch') {

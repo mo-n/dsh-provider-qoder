@@ -24,6 +24,7 @@ export type QoderModelTransport = 'http' | 'legacy'
 export interface QoderTransport {
   /** Optional on third-party test transports; always present on the default transport. */
   authorization?: QoderAuthorizationTransport
+  warmupEndpoints?(): Promise<void>
   stream(options: GenerateOptions, model?: QoderCatalogModel): AsyncIterable<StreamChunk>
   discoverModels(signal?: AbortSignal): Promise<readonly QoderCatalogModel[]>
   readAccount(options?: { force?: boolean; signal?: AbortSignal }): Promise<QoderAccountInfo>
@@ -44,6 +45,10 @@ export interface QoderTransportOptions extends QoderMachineIdentityResolvers {
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
   modelTransport?: QoderModelTransport
+  /** Enable public endpoint topology discovery (Global & China). */
+  endpointDiscovery?: boolean
+  /** Legacy validation alias retained for compatibility. */
+  enableGlobalLegacyEndpointDiscovery?: boolean
   resolvePat: () => Promise<string>
   /** Resolve an instance-managed browser authorization; undefined retains legacy PAT behavior. */
   resolveCredential?: (signal?: AbortSignal) => Promise<QoderCredentialLease | undefined>

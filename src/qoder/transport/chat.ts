@@ -19,6 +19,7 @@ import { queuedError } from './wire/queue.ts'
 import { QoderLlmError, QoderModelQueuedError, qoderModelError, canRefreshModelCredentials, qoderRequestId } from '../errors.ts'
 import type { QoderRegion } from '../region.ts'
 import { getQoderChatUrl } from './endpoints.ts'
+import type { QoderDiscoveredEndpoint, QoderEndpointRoute } from './endpoint-discovery.ts'
 import { readModelErrorBody } from './request.ts'
 import { redactLogValue, type QoderLogger } from './logging.ts'
 import { buildAuthHeaders, type CosyCredentials } from './wire/cosy.ts'
@@ -28,10 +29,14 @@ import { encodeQoderRequest } from './wire/serialize.ts'
 import { parseQoderSse } from './wire/sse.ts'
 import type { QoderWireMessage, QoderWireRequest } from './wire/wire-types.ts'
 
+export type QoderInferenceRoute = QoderEndpointRoute
+export type { QoderDiscoveredEndpoint }
+
 export interface QoderChatDependencies {
   fetch: typeof fetch
   logger?: QoderLogger
   region: QoderRegion
+  inferenceRoute?: QoderInferenceRoute
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
@@ -83,7 +88,7 @@ export async function* streamQoderChat(
     dshSessionId: options.purpose === undefined && options.sessionId !== undefined ? String(options.sessionId) : undefined,
     runStartedAt: request.business.begin_at,
     model: request.model_config.key, modelName: model?.name, signal: options.signal,
-    maxWaitMs: dependencies.modelQueueMaxWaitMs, credentials: resolveCredentials,
+    maxWaitMs: dependencies.modelQueueMaxWaitMs, inferenceRoute: dependencies.inferenceRoute, credentials: resolveCredentials,
     onUpdate: dependencies.onQueueUpdate, onLease: dependencies.onQueueLease,
     logger: dependencies.logger, clock: dependencies.queueClock,
   })
@@ -129,13 +134,16 @@ async function* streamAttempt(
   dependencies: QoderChatDependencies,
 ): AsyncGenerator<StreamChunk> {
   const encodedBytes = qoderEncodeBodyBytes(JSON.stringify(request))
-  const chatUrl = getQoderChatUrl(dependencies.region)
+  const route = dependencies.inferenceRoute
+  const endpoint = route?.endpoint
+  const chatUrl = getQoderChatUrl(dependencies.region, endpoint?.origin)
   const requestController = new AbortController()
   let headerTimedOut = false
   let idleTimedOut = false
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   let chunkCount = 0
   let outputStarted = false
+  let gotHttpStatus = false
   let reqId: ReturnType<typeof qoderRequestId> | undefined
   const startedAt = performance.now()
   let lastActivityAt = startedAt
@@ -159,6 +167,7 @@ async function* streamAttempt(
       requestId: request.request_id,
       model: request.model_config.key,
       region: dependencies.region,
+      ...endpoint === undefined ? {} : { inferenceOrigin: endpoint.origin, inferenceRegionHeader: endpoint.regionHeader },
       purpose: options.purpose ?? 'chat',
       contextTier: markedTiers.length === 1 ? markedTiers[0]?.[0] ?? null : null,
       context_length: request.parameters.context_length ?? null,
@@ -182,6 +191,7 @@ async function* streamAttempt(
             dependencies.hostRun?.assertDispatchAllowed?.()
             const pending = dependencies.fetch(chatUrl, {
               method: 'POST', headers, body: wireBody, signal: requestController.signal,
+              ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
             })
             dependencies.onBusinessRequest?.({ business: request.business, sessionId: request.session_id, modelKey: request.model_config.key, credentials: activeCredentials })
             return await pending
@@ -197,11 +207,13 @@ async function* streamAttempt(
           'x-model-source': model?.source || 'system',
           ...attributionHeaders(),
           ...buildAuthHeaders(encodedBytes, chatUrl, activeCredentials),
+          ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
           'X-Request-Id': request.request_id,
           'X-Session-ID': request.session_id,
         },
       })
       clearTimeout(headerTimer)
+      gotHttpStatus = true
       reqId = qoderRequestId(response.headers)
       dependencies.logger?.debug?.('[Qoder Stream] Response headers received', {
         region: dependencies.region,
@@ -299,6 +311,7 @@ async function* streamAttempt(
     if (options.signal?.aborted) throw aborted('Request was aborted.')
     const elapsedMs = Math.round(performance.now() - startedAt)
     if (headerTimedOut) {
+      route?.onNetworkFailure?.()
       const failure = new QoderLlmError('Qoder model request exceeded its response header timeout.', 'TIMEOUT')
       dependencies.logger?.error?.('[Qoder Stream] Request failed', redactLogValue(failure), {
         phase: 'header',
@@ -330,6 +343,7 @@ async function* streamAttempt(
       })
       throw error
     }
+    if (!gotHttpStatus) route?.onNetworkFailure?.()
     const failure = new QoderLlmError('Qoder transport request failed.', 'TRANSPORT', { cause: error })
     dependencies.logger?.error?.('[Qoder Stream] Request failed', redactLogValue(failure), {
       chunkCount,

@@ -5,6 +5,7 @@ import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { QoderAuthManager } from './auth.ts'
 import type { QoderCatalogModel } from '../catalog.ts'
 import type { QoderRegion } from './endpoints.ts'
+import { QoderInferenceEndpointDiscovery, type QoderDiscoveredEndpoint, type QoderEndpointRoute } from './endpoint-discovery.ts'
 import { QoderLlmError } from '../errors.ts'
 import type { QoderLogger } from './logging.ts'
 import { fetchQoderModels } from './catalog-reader.ts'
@@ -50,6 +51,8 @@ export class DefaultQoderTransport implements QoderTransport {
   private readonly requestCompressionMinChars: number
   private readonly requestCompressionLevel: number
   private readonly modelTransport: QoderModelTransport
+  private readonly endpointDiscovery?: QoderInferenceEndpointDiscovery
+  private readonly runInferenceEndpoints = new WeakMap<QoderHostRun, QoderDiscoveredEndpoint>()
   private readonly resolvePat: () => Promise<string>
   private readonly fetchImpl: typeof fetch
   private readonly logger?: QoderLogger
@@ -84,9 +87,19 @@ export class DefaultQoderTransport implements QoderTransport {
     this.resolveMachineId = options.resolveMachineId ?? (() => getMachineId(qoderMachineIdPaths(this.region)))
     this.outerProviders = options.outerProviders?.slice()
     this.includeEnterpriseByok = options.includeEnterpriseByok
-    this.authorization = new QoderBrowserAuthorization(options)
     this.fetchImpl = options.fetch ?? globalThis.fetch
     this.logger = options.logger
+    const discoveryEnabled = options.endpointDiscovery === true
+      || (options.endpointDiscovery !== false && options.enableGlobalLegacyEndpointDiscovery === true)
+    if (discoveryEnabled) {
+      this.endpointDiscovery = new QoderInferenceEndpointDiscovery(this.fetchImpl, {
+        region: this.region,
+        logger: this.logger,
+      })
+    }
+    const resolveOpenApiRoute = (): QoderEndpointRoute | undefined => this.endpointDiscovery?.resolveRoute('openapi')
+    const resolveCenterRoute = (): QoderEndpointRoute | undefined => this.endpointDiscovery?.resolveRoute('center')
+    this.authorization = new QoderBrowserAuthorization({ ...options, resolveOpenApiRoute })
     this.logger?.debug?.('[Qoder Transport] Request compression configuration', {
       implementation: 'zstd-v1', node: process.version,
       requestCompression: this.requestCompression,
@@ -106,6 +119,7 @@ export class DefaultQoderTransport implements QoderTransport {
       resolveMachineId: this.resolveMachineId,
       resolveMachineIdentity: options.resolveMachineIdentity,
       resolveMachineToken: options.resolveMachineToken,
+      resolveOpenApiRoute,
     })
     this.usage = new QoderUsageReader({
       authService: this.auth,
@@ -113,11 +127,13 @@ export class DefaultQoderTransport implements QoderTransport {
       logger: this.logger,
       region: this.region,
       timeoutMs: this.metadataTimeoutMs,
+      resolveOpenApiRoute,
     })
     this.imageUploader = new QoderImageUploader({
       fetch: this.fetchImpl,
       logger: this.logger,
       region: this.region,
+      resolveCenterRoute,
       ...options.imageUploadTimeoutMs === undefined ? {} : { timeoutMs: options.imageUploadTimeoutMs },
       ...options.imageUrlCacheTtlMs === undefined ? {} : { cacheTtlMs: options.imageUrlCacheTtlMs },
       refreshCredentials: async (rejected, signal) => {
@@ -126,6 +142,34 @@ export class DefaultQoderTransport implements QoderTransport {
         return lease.resolve(signal, rejected.authToken)
       },
     })
+  }
+
+  warmupEndpoints(): Promise<void> {
+    return this.endpointDiscovery?.warmup() ?? Promise.resolve()
+  }
+
+  private resolveInferenceRoute(hostRun?: QoderHostRun): QoderEndpointRoute | undefined {
+    const discovery = this.endpointDiscovery
+    if (!discovery) return undefined
+    let endpoint = hostRun === undefined ? undefined : this.runInferenceEndpoints.get(hostRun)
+    if (endpoint === undefined) {
+      endpoint = discovery.peek('inference')
+      if (endpoint !== undefined && hostRun !== undefined) {
+        this.runInferenceEndpoints.set(hostRun, endpoint)
+      }
+    }
+    return {
+      endpoint,
+      rejectRedirects: true,
+      ...endpoint === undefined ? {} : {
+        onNetworkFailure: () => {
+          if (hostRun !== undefined && this.runInferenceEndpoints.get(hostRun) === endpoint) {
+            this.runInferenceEndpoints.delete(hostRun)
+          }
+          discovery.reportFailure('inference', endpoint)
+        },
+      },
+    }
   }
 
   stream(options: GenerateOptions, model?: QoderCatalogModel): AsyncIterable<StreamChunk> {
@@ -148,6 +192,7 @@ export class DefaultQoderTransport implements QoderTransport {
           timeoutMs: this.metadataTimeoutMs,
           outerProviders: this.outerProviders,
           includeEnterpriseByok: this.includeEnterpriseByok,
+          endpointRoute: this.resolveInferenceRoute(),
         }))
         try { return await read(credentials) } catch (error) {
           if (!(error instanceof QoderLlmError) || error.code !== 'AUTH') throw error
@@ -169,6 +214,7 @@ export class DefaultQoderTransport implements QoderTransport {
   async searchWeb(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
     const lease = await this.lease(signal)
     const client = new QoderSearchClient({ fetch: this.fetchImpl, logger: this.logger, region: this.region,
+      resolveCenterRoute: () => this.endpointDiscovery?.resolveRoute('center'),
       resolveCredentials: async nextSignal => {
         return lease.resolve(nextSignal)
       },
@@ -181,6 +227,7 @@ export class DefaultQoderTransport implements QoderTransport {
     validateImageSearch(request)
     let lease: QoderCredentialLease | undefined
     return searchImages(request, { fetch: this.fetchImpl, region: this.region, logger: this.logger,
+      endpointRoute: this.resolveInferenceRoute(),
       resolveCredentials: async nextSignal => { lease = await this.lease(nextSignal); return lease.resolve(nextSignal) },
       refreshCredentials: (rejected, nextSignal) => lease!.resolve(nextSignal, rejected.authToken),
     }, signal)
@@ -194,12 +241,13 @@ export class DefaultQoderTransport implements QoderTransport {
 
   private async imageToolDependencies(signal?: AbortSignal, hostRun?: QoderHostRun): Promise<ImageToolDependencies> {
     const lease = await this.lease(signal)
-    return { fetch: this.fetchImpl, region: this.region, logger: this.logger,
+    const endpointRoute = this.resolveInferenceRoute(hostRun)
+    return { fetch: this.fetchImpl, region: this.region, logger: this.logger, endpointRoute,
       resolveCredentials: nextSignal => lease.resolve(nextSignal),
       refreshCredentials: (rejected, nextSignal) => lease.resolve(nextSignal, rejected.authToken),
       assertDispatchAllowed: hostRun?.assertDispatchAllowed,
       onBusinessRequest: request => retainQoderBusiness(hostRun, request, {
-        fetch: this.fetchImpl, region: this.region, logger: this.logger,
+        fetch: this.fetchImpl, region: this.region, logger: this.logger, inferenceRoute: endpointRoute,
         resolveCredentials: (nextSignal, rejectedToken) => lease.resolve(nextSignal, rejectedToken),
       }),
     }
@@ -265,11 +313,13 @@ export class DefaultQoderTransport implements QoderTransport {
     })
     // Image publication may have refreshed a rejected job token.
     const chatCredentials = await lease.resolve(options.signal)
+    const inferenceRoute = this.resolveInferenceRoute(queueOwner?.run)
     const stream = this.modelTransport === 'legacy' ? streamQoderChat : streamModelServerChat
     yield* stream(options, model, chatCredentials, messages, {
       fetch: this.fetchImpl,
       logger: this.logger,
       region: this.region,
+      inferenceRoute,
       requestCompression: this.requestCompression,
       requestCompressionMinChars: this.requestCompressionMinChars,
       requestCompressionLevel: this.requestCompressionLevel,
@@ -284,7 +334,7 @@ export class DefaultQoderTransport implements QoderTransport {
       },
       hostRun: queueOwner?.run,
       onBusinessRequest: options.purpose === undefined ? request => retainQoderBusiness(queueOwner?.run, request, {
-        fetch: this.fetchImpl, region: this.region, logger: this.logger,
+        fetch: this.fetchImpl, region: this.region, logger: this.logger, inferenceRoute,
         resolveCredentials: (signal, rejectedToken) => lease.resolve(signal, rejectedToken),
       }) : undefined,
       onQueueLease: queueOwner?.retain,

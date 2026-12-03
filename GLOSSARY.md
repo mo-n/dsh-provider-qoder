@@ -82,9 +82,20 @@ _Avoid_: international endpoint, global cluster
 The Qoder service associated with `qoder.com.cn` accounts and mainland China endpoints.
 _Avoid_: domestic service, CN endpoint
 
+**Qoder inference endpoint**:
+A routing destination within a Qoder service region that accepts model inference, model catalog, model queue, and agent-run finalization requests. Both Global and China Qoder services can advertise one or more region-scoped inference routes.
+
+**Qoder Open API endpoint**:
+A routing destination within a Qoder service region that serves subscriber authentication exchanges, profile, plan, status, and quota reads.
+_Avoid_: account host, billing API
+
 **Qoder center service**:
 The region-scoped Qoder service that owns durable image storage and web search capabilities, distinct from model transport and Open API hosts.
 _Avoid_: OSS bucket, image CDN, upload gateway
+
+**Qoder endpoint topology**:
+The verified set of public upstream routing candidates across five service roles (`center`, `inference`, `fastInference`, `securityInference`, and `openapi`) discovered and health-checked for a Qoder service region.
+_Avoid_: server list, static config, DNS cache
 
 ### Models & Reasoning
 

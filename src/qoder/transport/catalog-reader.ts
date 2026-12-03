@@ -2,6 +2,7 @@
 
 import type { CosyCredentials } from './wire/cosy.ts'
 import { buildAuthHeaders } from './wire/cosy.ts'
+import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { getQoderModelListUrl, type QoderRegion } from './endpoints.ts'
 import { QoderLlmError, qoderHttpError, qoderRequestId } from '../errors.ts'
 import {
@@ -26,23 +27,32 @@ export interface FetchQoderModelsOptions {
   timeoutMs?: number
   outerProviders?: readonly string[]
   includeEnterpriseByok?: boolean
+  endpointRoute?: QoderEndpointRoute
 }
 
 export async function fetchQoderModels(
   credentials: CosyCredentials,
   options: FetchQoderModelsOptions = {},
 ): Promise<QoderCatalogModel[]> {
-  const url = getQoderModelListUrl(options.region, { outerProviders: options.outerProviders })
+  const endpoint = options.endpointRoute?.endpoint
+  const url = getQoderModelListUrl(options.region, { outerProviders: options.outerProviders, origin: endpoint?.origin })
   const fetchImpl = options.fetch ?? globalThis.fetch
   const startedAt = performance.now()
   const deadline = withDeadline(options.signal, options.timeoutMs ?? defaultMetadataTimeoutMs)
+  let gotHttpStatus = false
   options.logger?.debug?.('[Qoder Models] Requesting model catalog', { url })
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
-      headers: { accept: 'application/json', ...buildAuthHeaders(null, url, credentials) },
+      headers: {
+        accept: 'application/json',
+        ...buildAuthHeaders(null, url, credentials),
+        ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+      },
       signal: deadline.signal,
+      ...endpoint !== undefined || options.endpointRoute?.rejectRedirects ? { redirect: 'error' } : {},
     })
+    gotHttpStatus = true
     options.logger?.debug?.('[Qoder Models] Catalog request completed', {
       url,
       status: response.status,
@@ -70,6 +80,9 @@ export async function fetchQoderModels(
     if (models.length === 0) throw new QoderLlmError('Qoder model discovery returned no enabled models.', 'EMPTY_RESPONSE')
     return models
   } catch (error) {
+    if (!gotHttpStatus && !options.signal?.aborted) {
+      options.endpointRoute?.onNetworkFailure?.()
+    }
     if (error instanceof QoderLlmError) throw error
     if (options.signal?.aborted) throw new QoderLlmError('Qoder model discovery was aborted.', 'ABORTED')
     if (deadline.timeoutSignal.aborted) throw new QoderLlmError('Qoder model discovery timed out.', 'TIMEOUT')

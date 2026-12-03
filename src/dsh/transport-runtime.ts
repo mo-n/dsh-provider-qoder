@@ -15,6 +15,7 @@ export function transportConfig(value: Config) {
     requestCompressionMinChars: value.requestCompressionMinChars ?? defaultRequestCompressionMinChars,
     requestCompressionLevel: value.requestCompressionLevel ?? defaultRequestCompressionLevel,
     modelTransport: value.modelTransport ?? 'legacy',
+    endpointDiscovery: value.endpointDiscovery ?? true,
   }
 }
 export type QoderRuntimeConfig = ReturnType<typeof transportConfig>
@@ -24,7 +25,9 @@ export class QoderTransportRuntime {
   constructor(value: Config, factory: (config: QoderRuntimeConfig) => QoderTransport) {
     this.create = factory
     const config = Object.freeze(transportConfig(value))
-    this.snapshot = { config, transport: this.create(config) }
+    const transport = this.create(config)
+    this.snapshot = { config, transport }
+    void transport.warmupEndpoints?.()
   }
   private readonly create: (config: QoderRuntimeConfig) => QoderTransport
   get config(): Readonly<QoderRuntimeConfig> { return this.snapshot.config }
@@ -34,6 +37,7 @@ export class QoderTransportRuntime {
     if (!force && (Object.keys(config) as Array<keyof QoderRuntimeConfig>).every(key => config[key] === this.config[key])) return false
     const transport = this.create(config)
     this.snapshot = { config, transport }
+    void transport.warmupEndpoints?.()
     return true
   }
 }

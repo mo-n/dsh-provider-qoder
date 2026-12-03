@@ -40,3 +40,26 @@ export function qoderEncodeBodyBytes(plaintext: string | Buffer): Buffer<ArrayBu
 export function qoderEncodeBody(plaintext: string | Buffer): string {
   return qoderEncodeBodyBytes(plaintext).toString('latin1')
 }
+
+/** Reverse the Qoder body encoding and reject malformed Base64 or UTF-8. */
+export function qoderDecodeBody(encoded: string): string {
+  const edgeLength = Math.floor(encoded.length / 3)
+  const reordered = encoded.slice(encoded.length - edgeLength)
+    + encoded.slice(edgeLength, encoded.length - edgeLength)
+    + encoded.slice(0, edgeLength)
+  const standard = Buffer.allocUnsafe(reordered.length)
+  for (let i = 0; i < reordered.length; i++) {
+    const character = reordered[i]!
+    if (character === '$') {
+      standard[i] = '='.charCodeAt(0)
+      continue
+    }
+    const alphabetIndex = qoderCustomAlphabet.indexOf(character)
+    if (alphabetIndex === -1) throw new Error('Invalid Qoder body encoding.')
+    standard[i] = qoderStdAlphabet.charCodeAt(alphabetIndex)
+  }
+  const base64 = standard.toString('ascii')
+  const decoded = Buffer.from(base64, 'base64')
+  if (decoded.toString('base64') !== base64) throw new Error('Invalid Qoder body encoding.')
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(decoded)
+}

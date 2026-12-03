@@ -218,6 +218,7 @@ test('package exports the expected plugin surface', () => {
   assert.equal('QoderAdapter' in plugin, false)
   assert.equal('fetchQoderModels' in plugin, false)
   assert.equal('apiKeyEnv' in Config({}), false)
+  assert.equal(Config({}).endpointDiscovery, true)
 })
 
 test('apply registers a valid adapter with the real DSH runtime', async () => {
