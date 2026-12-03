@@ -9,6 +9,7 @@
  */
 
 import { WebError, type WebSearchRequest, type WebSearchResult, type WebSearchSource } from '@deepseek-ai/dsh-web'
+import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { getQoderWebSearchUrl, type QoderRegion } from './endpoints.ts'
 import { redactLogValue, type QoderLogger } from './logging.ts'
 import { defaultMaxJsonBytes, readLimitedText } from './request.ts'
@@ -24,6 +25,7 @@ export interface QoderSearchClientOptions {
   timeoutMs?: number
   resolveCredentials: (signal?: AbortSignal) => Promise<CosyCredentials>
   refreshCredentials?: (rejected: CosyCredentials, signal?: AbortSignal) => Promise<CosyCredentials>
+  resolveCenterRoute?: () => QoderEndpointRoute | undefined
   now?: () => number
 }
 
@@ -58,6 +60,7 @@ export class QoderSearchClient {
   private readonly timeoutMs: number
   private readonly resolveCredentials: (signal?: AbortSignal) => Promise<CosyCredentials>
   private readonly refreshCredentials?: (rejected: CosyCredentials, signal?: AbortSignal) => Promise<CosyCredentials>
+  private readonly resolveCenterRoute?: () => QoderEndpointRoute | undefined
   private readonly now: () => number
 
   constructor(options: QoderSearchClientOptions) {
@@ -67,6 +70,7 @@ export class QoderSearchClient {
     this.timeoutMs = options.timeoutMs ?? defaultSearchTimeoutMs
     this.resolveCredentials = options.resolveCredentials
     this.refreshCredentials = options.refreshCredentials
+    this.resolveCenterRoute = options.resolveCenterRoute
     this.now = options.now ?? Date.now
   }
 
@@ -103,7 +107,9 @@ export class QoderSearchClient {
     credentials: CosyCredentials,
     signal?: AbortSignal,
   ): Promise<{ result?: WebSearchResult; retryable: boolean; reason: string }> {
-    const url = getQoderWebSearchUrl(this.region)
+    const route = this.resolveCenterRoute?.()
+    const endpoint = route?.endpoint
+    const url = getQoderWebSearchUrl(this.region, endpoint?.origin)
     const innerPayload = {
       query: request.query,
       timeRange: 'NoLimit',
@@ -129,22 +135,30 @@ export class QoderSearchClient {
       query: request.query,
     })
 
+    let dispatched = false
+    let gotHttpStatus = false
     let response: Response
     try {
       const authHeaders = buildAuthHeaders(encodedBody, url, credentials)
+      const headers = {
+        ...authHeaders,
+        ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Accept-Encoding': 'identity',
+      }
+      dispatched = true
       response = await this.fetchImpl(url, {
         method: 'POST',
-        headers: {
-          ...authHeaders,
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'Accept-Encoding': 'identity',
-        },
+        headers,
         body: encodedBody,
         signal: requestSignal,
+        ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
       })
+      gotHttpStatus = true
     } catch (error) {
       if (signal?.aborted) throw searchAborted(signal, error)
+      if (dispatched && !gotHttpStatus) route?.onNetworkFailure?.()
       if (timeout.aborted || isAbortError(error)) {
         return { retryable: false, reason: 'request timed out' }
       }

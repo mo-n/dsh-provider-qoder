@@ -3,6 +3,7 @@
 import type { QoderAuthService } from './auth.ts'
 import { normalizeMachineIdentity, type QoderCredentials } from './wire/credentials.ts'
 import type { QoderMachineIdentity } from './umid-cache.ts'
+import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import {
   getQoderUsageUrl,
   getQoderUserPlanUrl,
@@ -40,6 +41,7 @@ export interface QoderUsageReaderOptions {
   timeoutMs?: number
   region?: QoderRegion
   logger?: QoderLogger
+  resolveOpenApiRoute?: () => QoderEndpointRoute | undefined
 }
 
 
@@ -283,6 +285,7 @@ export class QoderUsageReader {
   private readonly timeoutMs: number
   private readonly region: QoderRegion
   private readonly logger?: QoderLogger
+  private readonly resolveOpenApiRoute?: () => QoderEndpointRoute | undefined
   private readonly cache = new Map<string, { info: QoderAccountInfo; expiresAt: number }>()
   private readonly flights = new SingleFlight<QoderAccountInfo>()
 
@@ -293,6 +296,7 @@ export class QoderUsageReader {
     this.timeoutMs = options.timeoutMs ?? defaultUsageTimeoutMs
     this.region = options.region ?? 'global'
     this.logger = options.logger
+    this.resolveOpenApiRoute = options.resolveOpenApiRoute
   }
 
   async readAccount(
@@ -386,8 +390,10 @@ export class QoderUsageReader {
   }
 
   private async fetchUsage(jobToken: string, signal?: AbortSignal): Promise<QoderQuotaUsage> {
+    const route = this.resolveOpenApiRoute?.()
     const raw = await openApiJsonRequest<unknown>(this.fetchImpl, {
-      url: getQoderUsageUrl(this.region),
+      url: getQoderUsageUrl(this.region, route?.endpoint?.origin),
+      endpointRoute: route,
       token: jobToken,
       signal,
       timeoutMs: this.timeoutMs,
@@ -420,8 +426,10 @@ export class QoderUsageReader {
   }
 
   private async fetchPlan(jobToken: string, signal?: AbortSignal): Promise<QoderSubscriberPlan | undefined> {
+    const route = this.resolveOpenApiRoute?.()
     const data = await openApiJsonRequest<unknown>(this.fetchImpl, {
-      url: getQoderUserPlanUrl(this.region),
+      url: getQoderUserPlanUrl(this.region, route?.endpoint?.origin),
+      endpointRoute: route,
       token: jobToken,
       signal,
       timeoutMs: this.timeoutMs,
@@ -448,8 +456,10 @@ export class QoderUsageReader {
     machineIdentity?: Partial<QoderMachineIdentity>,
   ): Promise<QoderSubscriberStatus | undefined> {
     const { machineToken, machineType, machineCode } = normalizeMachineIdentity(machineIdentity)
+    const route = this.resolveOpenApiRoute?.()
     const data = await openApiJsonRequest<unknown>(this.fetchImpl, {
-      url: getQoderUserStatusUrl(this.region),
+      url: getQoderUserStatusUrl(this.region, route?.endpoint?.origin),
+      endpointRoute: route,
       token: jobToken,
       ...machineToken ? { headers: {
         'Cosy-MachineToken': machineToken,

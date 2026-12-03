@@ -665,3 +665,64 @@ test('an aborted stream exits before shared cleanup and leaves the barrier intac
   assert.equal(requests, 4)
   assert.equal(finishes, 2)
 })
+
+test('queue poll and release evict discovered endpoint only after fetch is dispatched', async t => {
+  let evictions = 0
+  let failCredentials = true
+  let failFetch = false
+  const route = {
+    endpoint: { origin: 'https://route.qoder.sh', regionHeader: '3' },
+    rejectRedirects: true,
+    onNetworkFailure: () => { evictions++ },
+  }
+
+  const releaseCredFail = new ModelQueue(queueOptions(
+    (async () => Response.json({})) as typeof fetch,
+    {
+      inferenceRoute: route,
+      credentials: async () => {
+        if (failCredentials) throw new Error('credential store failed')
+        return credentials
+      },
+    },
+  ))
+  releaseCredFail.entered({ modelKey: 'cmodel' })
+  await releaseCredFail.finish(10)
+  assert.equal(evictions, 0)
+
+  const pollCredFail = pollQueue(t, queueOptions(
+    (async () => Response.json({ isQueued: false })) as typeof fetch,
+    {
+      inferenceRoute: route,
+      credentials: async () => {
+        if (failCredentials) throw new Error('credential store failed')
+        return credentials
+      },
+    },
+  ))
+  await assert.rejects(pollCredFail.wait({}, 'attempt'), { code: 'QODER_QUEUE_FAILED' })
+  assert.equal(evictions, 0)
+
+  failCredentials = false
+  failFetch = true
+  const releaseFetchFail = new ModelQueue(queueOptions(
+    (async () => {
+      if (failFetch) throw new TypeError('socket closed')
+      return Response.json({})
+    }) as typeof fetch,
+    { inferenceRoute: route },
+  ))
+  releaseFetchFail.entered({ modelKey: 'cmodel' })
+  await releaseFetchFail.finish(10)
+  assert.equal(evictions, 1)
+
+  const pollFetchFail = pollQueue(t, queueOptions(
+    (async () => {
+      if (failFetch) throw new TypeError('socket closed')
+      return Response.json({ isQueued: false })
+    }) as typeof fetch,
+    { inferenceRoute: route },
+  ))
+  await assert.rejects(pollFetchFail.wait({}, 'attempt'), { code: 'QODER_QUEUE_FAILED' })
+  assert.equal(evictions, 4)
+})

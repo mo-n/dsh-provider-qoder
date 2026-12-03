@@ -218,6 +218,7 @@ test('package exports the expected plugin surface', () => {
   assert.equal('QoderAdapter' in plugin, false)
   assert.equal('fetchQoderModels' in plugin, false)
   assert.equal('apiKeyEnv' in Config({}), false)
+  assert.equal(Config({}).endpointDiscovery, true)
 })
 
 test('apply registers a valid adapter with the real DSH runtime', async () => {
@@ -1353,5 +1354,45 @@ test('Qoder intercepts searches with a real host configured for another search p
     await ctx.fiber.await()
     assert.deepEqual(await ctx.web.search({ query: 'offline regression' }), result)
     assert.equal(searchWeb.mock.callCount(), 1)
+  } finally { await ctx.fiber.dispose() }
+})
+
+test('disabling endpointDiscovery via settings update rebuilds cached browser authorization transport', async t => {
+  const pollTargets: Array<{ host: string; regionHeader: string | null }> = []
+  let pollResolve!: () => void
+  let pollSeen = new Promise<void>(resolve => { pollResolve = resolve })
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input))
+    const headers = new Headers(init?.headers)
+    if (url.pathname === '/jarv/api/v1/endpoints/public/encoded') {
+      return Response.json({ openapiNodes: [{ url: 'https://center.qoder.sh', type: 'public', region: '2' }] })
+    }
+    if (url.pathname === '/algo/api/v1/ping') return new Response(null, { status: 204 })
+    if (url.pathname === '/api/v1/deviceToken/poll') {
+      pollTargets.push({ host: url.hostname, regionHeader: headers.get('X-Qoder-Region') })
+      pollResolve()
+      return new Response(null, { status: 401 })
+    }
+    throw new Error(`Unexpected mocked route: ${url.href}`)
+  })
+  const { call, ctx, settings, ns } = await modelRuntime({ region: 'global' })
+  try {
+    // Allow startup background warmup of runtime transport to settle.
+    await drain()
+    assert.equal((await call('beginLogin', { region: 'global' })).ok, true)
+    await pollSeen
+    // Warmed authorization transport uses dynamic center.qoder.sh on a second beginLogin after warmup completes.
+    pollSeen = new Promise<void>(resolve => { pollResolve = resolve })
+    await drain()
+    assert.equal((await call('beginLogin', { region: 'global' })).ok, true)
+    await pollSeen
+    assert.deepEqual(pollTargets.at(-1), { host: 'center.qoder.sh', regionHeader: '2' })
+
+    // Disabling endpointDiscovery via settings update invalidates the cached authorization transport.
+    pollSeen = new Promise<void>(resolve => { pollResolve = resolve })
+    await settings.update(ns, { endpointDiscovery: false })
+    assert.equal((await call('beginLogin', { region: 'global' })).ok, true)
+    await pollSeen
+    assert.deepEqual(pollTargets.at(-1), { host: 'openapi.qoder.sh', regionHeader: null })
   } finally { await ctx.fiber.dispose() }
 })

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import {
   getQoderChatUrl,
   getQoderExchangeUrl,
+  getQoderInferencePingUrl,
   getQoderModelListUrl,
+  getQoderPublicEndpointsUrl,
   getQoderUsageUrl,
   getQoderUserInfoUrl,
   getQoderUserPlanUrl,
@@ -34,7 +36,27 @@ test('getQoderChatUrl builds chat URLs for global and china', () => {
     getQoderChatUrl('china'),
     'https://gateway.qoder.com.cn/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1',
   )
+  assert.equal(
+    getQoderChatUrl('global', 'https://route.qoder.sh'),
+    'https://route.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1',
+  )
   assert.equal(getQoderChatUrl(), getQoderChatUrl('global'))
+})
+
+test('getQoderPublicEndpointsUrl and getQoderInferencePingUrl build discovery and ping URLs', () => {
+  assert.equal(
+    getQoderPublicEndpointsUrl('global'),
+    'https://center.qoder.sh/jarv/api/v1/endpoints/public/encoded',
+  )
+  assert.equal(
+    getQoderPublicEndpointsUrl('china'),
+    'https://gateway.qoder.com.cn/jarv/api/v1/endpoints/public/encoded',
+  )
+  assert.equal(getQoderPublicEndpointsUrl(), getQoderPublicEndpointsUrl('global'))
+  assert.equal(
+    getQoderInferencePingUrl('https://api.qoder.sh'),
+    'https://api.qoder.sh/algo/api/v1/ping',
+  )
 })
 
 test('getQoderModelListUrl builds model catalog URLs for global and china', () => {

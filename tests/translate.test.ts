@@ -421,6 +421,31 @@ test('tool-call validation accepts empty string arguments and sanitizes them to 
   }])
 })
 
+test('outgoing Qoder history fills missing tool names and preserves result pairing', async () => {
+  const historicalNames = [{}, { name: '' }, { name: ' \t' }, { name: null }, { name: 42 }]
+  const calls = historicalNames.map((fields, index) => Object.freeze({
+    type: 'tool-call', id: ToolCallId(`historic-${index}`), arguments: '{"incomplete":', ...fields,
+  }))
+  const results = calls.map(({ id }) => createToolResultMessage({
+    callId: id,
+    content: [{ type: 'text', text: `result for ${id}` }],
+    isError: false,
+  }))
+  const messages = [{ role: 'assistant', content: calls }, ...results] as unknown as GenerateOptions['messages']
+  const translated = await translateQoderMessages({ provider: 'dsh-provider-qoder', model: 'cmodel', messages })
+
+  assert.deepEqual(translated, [
+    {
+      role: 'assistant',
+      content: ' ',
+      tool_calls: calls.map(({ id }) => ({
+        id, type: 'function', function: { name: 'tool_name_missing', arguments: '{}' },
+      })),
+    },
+    ...calls.map(({ id }) => ({ role: 'tool', tool_call_id: id, content: `result for ${id}` })),
+  ])
+})
+
 test('sanitizeToolCallArguments keeps valid JSON objects intact and falls back to {} otherwise', async () => {
   const formattedValid = '{\n  "path": "src/index.ts",\n  "line": 12\n}'
   const jsonWhitespace = ' \n\t{"path":"a"}\r\n '
