@@ -6,6 +6,7 @@ import { QoderAuthManager } from './auth.ts'
 import type { QoderCatalogModel } from '../catalog.ts'
 import type { QoderRegion } from './endpoints.ts'
 import { QoderInferenceEndpointDiscovery, type QoderDiscoveredEndpoint, type QoderEndpointRoute } from './endpoint-discovery.ts'
+import { fetchQoderViaFallbackIp } from './fallback-ip-fetch.ts'
 import { QoderLlmError } from '../errors.ts'
 import type { QoderLogger } from './logging.ts'
 import { fetchQoderModels } from './catalog-reader.ts'
@@ -87,20 +88,35 @@ export class DefaultQoderTransport implements QoderTransport {
     this.resolveMachineId = options.resolveMachineId ?? (() => getMachineId(qoderMachineIdPaths(this.region)))
     this.outerProviders = options.outerProviders?.slice()
     this.includeEnterpriseByok = options.includeEnterpriseByok
-    this.fetchImpl = options.fetch ?? globalThis.fetch
+    const fetchImpl = options.fetch ?? globalThis.fetch
+    const fetchViaFallbackIp = options.fetchViaFallbackIp ?? fetchQoderViaFallbackIp
     this.logger = options.logger
     this.runInferenceEndpoints = options.runInferenceEndpoints ?? new WeakMap<QoderHostRun, QoderDiscoveredEndpoint | null>()
     const discoveryEnabled = options.endpointDiscovery === true
       || (options.endpointDiscovery !== false && options.enableGlobalLegacyEndpointDiscovery === true)
     if (discoveryEnabled) {
-      this.endpointDiscovery = new QoderInferenceEndpointDiscovery(this.fetchImpl, {
+      this.endpointDiscovery = new QoderInferenceEndpointDiscovery(fetchImpl, {
         region: this.region,
         logger: this.logger,
+        fetchViaFallbackIp,
       })
     }
+    const discovery = this.endpointDiscovery
+    this.fetchImpl = discovery ? (input, init) => {
+      // Only topology-routed requests carry both the advertised region and redirect guard.
+      if (init?.redirect === 'error' && (typeof input === 'string' || input instanceof URL)) {
+        const regionHeader = new Headers(init.headers).get('X-Qoder-Region')
+        if (regionHeader) {
+          const url = new URL(input)
+          const ip = discovery.fallbackIpFor(url.origin, regionHeader)
+          if (ip) return fetchViaFallbackIp(url, init, ip)
+        }
+      }
+      return fetchImpl(input, init)
+    } : fetchImpl
     const resolveOpenApiRoute = (): QoderEndpointRoute | undefined => this.endpointDiscovery?.resolveRoute('openapi')
     const resolveCenterRoute = (): QoderEndpointRoute | undefined => this.endpointDiscovery?.resolveRoute('center')
-    this.authorization = new QoderBrowserAuthorization({ ...options, resolveOpenApiRoute })
+    this.authorization = new QoderBrowserAuthorization({ ...options, fetch: this.fetchImpl, resolveOpenApiRoute })
     this.logger?.debug?.('[Qoder Transport] Request compression configuration', {
       implementation: 'zstd-v1', node: process.version,
       requestCompression: this.requestCompression,

@@ -1,6 +1,7 @@
 import { QoderLlmError } from '../errors.ts'
 import type { QoderRegion } from '../region.ts'
 import { getQoderInferencePingUrl, getQoderPublicEndpointsUrl } from './endpoints.ts'
+import { fetchQoderViaFallbackIp, isQoderFallbackIp, type QoderFallbackIpFetch } from './fallback-ip-fetch.ts'
 import { redactLogValue, type QoderLogger } from './logging.ts'
 import { awaitWithAbort, readLimitedText, SingleFlight, withDeadline } from './request.ts'
 import { qoderDecodeBody } from './wire/encoding.ts'
@@ -12,6 +13,7 @@ const failedDiscoveryTtlMs = 15_000
 const failureReprobeCooldownMs = 15_000
 const maxDiscoveryBytes = 256 * 1024
 const maxProbedCandidates = 8
+const maxFallbackIpsPerHostname = 4
 const maxRegionHeaderLength = 64
 
 const qoderRegionHostnames: Record<QoderRegion, RegExp> = {
@@ -49,6 +51,7 @@ export interface QoderEndpointDiscoveryOptions {
   readonly region?: QoderRegion
   readonly logger?: QoderLogger
   readonly probeTimeoutMs?: number
+  readonly fetchViaFallbackIp?: QoderFallbackIpFetch
 }
 
 const discoveryPayloadFields: Record<QoderEndpointCategory, string> = {
@@ -60,7 +63,7 @@ const discoveryPayloadFields: Record<QoderEndpointCategory, string> = {
 }
 
 function isDiscoveryOptions(value: QoderEndpointDiscoveryOptions | QoderLogger): value is QoderEndpointDiscoveryOptions {
-  return 'region' in value || 'logger' in value || 'probeTimeoutMs' in value
+  return 'region' in value || 'logger' in value || 'probeTimeoutMs' in value || 'fetchViaFallbackIp' in value
 }
 
 function endpointKey(endpoint: QoderDiscoveredEndpoint): string {
@@ -90,9 +93,38 @@ function cancelResponseBody(response: Response): void {
 
 interface ParsedDiscoveryPayload {
   readonly encoding: 'json' | 'qoder-encoded'
-  readonly decodedBody: string
-  readonly payload: unknown
   readonly candidatesByCategory: Record<QoderEndpointCategory, readonly unknown[]>
+  readonly fallbackIpMap?: Record<string, unknown>
+  readonly fallbackExpiresAt: number
+}
+
+interface VerifiedFallbackIp {
+  readonly ip: string
+  readonly expiresAt: number
+}
+
+interface AdvertisedFallbackIps {
+  readonly eligibleByCategory: QoderEndpointTopology
+  readonly byHostname: ReadonlyMap<string, readonly string[]>
+  readonly expiresAt: number
+}
+
+interface DiscoveredTopology {
+  readonly topology: QoderEndpointTopology
+  readonly fallbackIps: ReadonlyMap<string, VerifiedFallbackIp>
+  readonly advertisedFallbackIps?: AdvertisedFallbackIps
+}
+
+function preferredEndpoint(
+  result: DiscoveredTopology,
+  category: QoderEndpointCategory,
+  now: number,
+  allowFallback = true,
+): QoderDiscoveredEndpoint | undefined {
+  return result.topology[category].find(endpoint => {
+    const fallback = result.fallbackIps.get(endpointKey(endpoint))
+    return fallback === undefined || (allowFallback && fallback.expiresAt > now)
+  })
 }
 
 function arrayField(record: Record<string, unknown> | undefined, field: string): readonly unknown[] {
@@ -102,14 +134,17 @@ function arrayField(record: Record<string, unknown> | undefined, field: string):
 
 function parseDiscoveryPayload(text: string): ParsedDiscoveryPayload {
   let encoding: 'json' | 'qoder-encoded' = 'json'
-  let decodedBody = text
   let payload: unknown
   try {
     payload = JSON.parse(text)
   } catch {
     encoding = 'qoder-encoded'
-    decodedBody = qoderDecodeBody(text)
-    payload = JSON.parse(decodedBody)
+    try {
+      payload = JSON.parse(qoderDecodeBody(text))
+    } catch {
+      // JSON parsing errors can quote the original response text.
+      throw new QoderLlmError('Invalid Qoder endpoint discovery response.', 'MALFORMED_RESPONSE')
+    }
   }
   const record = payload !== null && typeof payload === 'object' ? payload as Record<string, unknown> : undefined
   const candidatesByCategory = {
@@ -119,7 +154,15 @@ function parseDiscoveryPayload(text: string): ParsedDiscoveryPayload {
     securityInference: arrayField(record, discoveryPayloadFields.securityInference),
     openapi: arrayField(record, discoveryPayloadFields.openapi),
   } satisfies Record<QoderEndpointCategory, readonly unknown[]>
-  return { encoding, decodedBody, payload, candidatesByCategory }
+  const map = record?.fallbackIpMap
+  const fallbackIpMap = map !== null && typeof map === 'object' && !Array.isArray(map)
+    ? map as Record<string, unknown>
+    : undefined
+  const expiry = record?.fallbackExpiresAt
+  const fallbackExpiresAt = expiry === undefined ? Infinity
+    : typeof expiry === 'number' && Number.isSafeInteger(expiry * 1_000) ? expiry * 1_000
+    : 0
+  return { encoding, candidatesByCategory, fallbackIpMap, fallbackExpiresAt }
 }
 
 function collectEligibleEndpoints(candidates: readonly unknown[], region: QoderRegion): QoderDiscoveredEndpoint[] {
@@ -137,19 +180,37 @@ function collectEligibleEndpoints(candidates: readonly unknown[], region: QoderR
   return endpoints
 }
 
+function collectAdvertisedFallbackIps(
+  eligibleByCategory: QoderEndpointTopology,
+  map: Record<string, unknown> | undefined,
+  upstreamExpiresAt: number,
+): AdvertisedFallbackIps | undefined {
+  const now = Date.now()
+  if (map === undefined || upstreamExpiresAt <= now) return undefined
+  const byHostname = new Map<string, readonly string[]>()
+  const hostnames = new Set(Object.values(eligibleByCategory).flat().map(endpoint => new URL(endpoint.origin).hostname))
+  for (const hostname of hostnames) {
+    const addresses = [...new Set(arrayField(map, hostname).filter(isQoderFallbackIp))].slice(0, maxFallbackIpsPerHostname)
+    if (addresses.length > 0) byHostname.set(hostname, addresses)
+  }
+  if (byHostname.size === 0) return undefined
+  return { eligibleByCategory, byHostname, expiresAt: Math.min(now + endpointTtlMs, upstreamExpiresAt) }
+}
+
 function discoveryAborted(): QoderLlmError {
   return new QoderLlmError('Qoder inference endpoint discovery was aborted.', 'ABORTED')
 }
 
 /** Look up, probe, and maintain the public Qoder endpoint topology without blocking requests. */
 export class QoderInferenceEndpointDiscovery {
-  private readonly refresh = new SingleFlight<QoderEndpointTopology | undefined>()
+  private readonly refresh = new SingleFlight<DiscoveredTopology | undefined>()
   private readonly fetchImpl: typeof fetch
+  private readonly fetchViaFallbackIp: QoderFallbackIpFetch
   private readonly region: QoderRegion
   private readonly discoveryUrl: string
   private readonly logger?: QoderLogger
   private readonly probeTimeoutMs: number
-  private cached?: { topology: QoderEndpointTopology; expiresAt: number }
+  private cached?: DiscoveredTopology & { expiresAt: number }
   private nextRetryAllowedAt = 0
   private nextFailureReprobeAt = 0
 
@@ -159,10 +220,12 @@ export class QoderInferenceEndpointDiscovery {
       this.region = options.region ?? 'global'
       this.logger = options.logger
       this.probeTimeoutMs = options.probeTimeoutMs ?? probeTimeoutMs
+      this.fetchViaFallbackIp = options.fetchViaFallbackIp ?? fetchQoderViaFallbackIp
     } else {
       this.region = 'global'
       this.logger = options
       this.probeTimeoutMs = probeTimeoutMs
+      this.fetchViaFallbackIp = fetchQoderViaFallbackIp
     }
     this.discoveryUrl = getQoderPublicEndpointsUrl(this.region)
   }
@@ -178,21 +241,31 @@ export class QoderInferenceEndpointDiscovery {
     }
   }
 
+  /** Return an unexpired address verified for this exact logical endpoint. */
+  fallbackIpFor(origin: string, regionHeader: string): string | undefined {
+    const cached = this.cached
+    const now = Date.now()
+    if (cached === undefined || cached.expiresAt <= now) return undefined
+    const fallback = cached.fallbackIps.get(endpointKey({ origin, regionHeader }))
+    return fallback !== undefined && fallback.expiresAt > now ? fallback.ip : undefined
+  }
+
   /**
    * Return the current healthy endpoint for `category` synchronously without blocking.
    * Triggers background warmup/SWR refresh when uninitialized or expired.
    */
   peek(category: QoderEndpointCategory): QoderDiscoveredEndpoint | undefined {
     const now = Date.now()
-    if (this.cached === undefined) {
+    const cached = this.cached
+    if (cached === undefined) {
       if (now >= this.nextRetryAllowedAt) void this.warmup()
       return undefined
     }
-    const endpoint = this.cached.topology[category][0]
-    if (this.cached.expiresAt <= now) {
+    if (cached.expiresAt <= now) {
       if (now >= this.nextRetryAllowedAt) void this.warmup()
-      return endpoint
+      return preferredEndpoint(cached, category, now, false)
     }
+    const endpoint = preferredEndpoint(cached, category, now)
     if (endpoint !== undefined) {
       this.logger?.debug?.('[Qoder Endpoint Discovery] Using cached result', {
         region: this.region,
@@ -200,7 +273,7 @@ export class QoderInferenceEndpointDiscovery {
         origin: endpoint.origin,
         regionHeader: endpoint.regionHeader,
         fallback: false,
-        remainingTtlMs: Math.max(0, this.cached.expiresAt - now),
+        remainingTtlMs: cached.expiresAt - now,
       })
     }
     return endpoint
@@ -251,7 +324,7 @@ export class QoderInferenceEndpointDiscovery {
     if (signal?.aborted) throw discoveryAborted()
     const now = Date.now()
     if (this.cached && this.cached.expiresAt > now) {
-      const endpoint = this.cached.topology[category][0]
+      const endpoint = preferredEndpoint(this.cached, category, now)
       this.logger?.debug?.('[Qoder Endpoint Discovery] Using cached result', {
         region: this.region,
         category,
@@ -273,31 +346,38 @@ export class QoderInferenceEndpointDiscovery {
       })
       return undefined
     }
-    const topology = await this.runDiscoveryFlight(signal)
-    return topology?.[category][0]
+    const result = await this.runDiscoveryFlight(signal)
+    return result && preferredEndpoint(result, category, Date.now())
   }
 
-  private runDiscoveryFlight(signal?: AbortSignal): Promise<QoderEndpointTopology | undefined> {
+  private runDiscoveryFlight(signal?: AbortSignal): Promise<DiscoveredTopology | undefined> {
     return this.refresh.run(this.region, signal, async sharedSignal => {
       const deadline = withDeadline(sharedSignal, discoveryTimeoutMs)
-      const topology = await this.discover(deadline.signal, deadline.timeoutSignal, sharedSignal)
+      const result = await this.discover(deadline.signal, deadline.timeoutSignal, sharedSignal)
       if (!sharedSignal.aborted) {
         const now = Date.now()
-        if (topology === undefined) {
+        if (result === undefined) {
           this.cached = undefined
           this.nextRetryAllowedAt = now + failedDiscoveryTtlMs
         } else {
-          this.cached = { topology, expiresAt: now + endpointTtlMs }
+          this.cached = { ...result, expiresAt: now + endpointTtlMs }
           this.nextRetryAllowedAt = 0
         }
       }
-      return topology
+      return result
     }, discoveryAborted)
   }
 
-  private async get(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
+  private async get(
+    url: string,
+    headers: Record<string, string>,
+    signal: AbortSignal,
+    redirect: RequestRedirect = 'error',
+    ip?: string,
+  ): Promise<Response> {
     signal.throwIfAborted()
-    const request = this.fetchImpl(url, { method: 'GET', headers, signal, redirect: 'error', credentials: 'omit' })
+    const init = { method: 'GET', headers, signal, redirect, credentials: 'omit' } satisfies RequestInit
+    const request = (ip === undefined ? this.fetchImpl(url, init) : this.fetchViaFallbackIp(url, init, ip))
       .then(response => {
         if (signal.aborted) cancelResponseBody(response)
         return response
@@ -309,14 +389,27 @@ export class QoderInferenceEndpointDiscovery {
     signal: AbortSignal,
     timeoutSignal: AbortSignal,
     outerSignal: AbortSignal,
-  ): Promise<QoderEndpointTopology | undefined> {
+  ): Promise<DiscoveredTopology | undefined> {
     const startedAt = performance.now()
     try {
       this.logger?.debug?.('[Qoder Endpoint Discovery] Fetching public endpoints', {
         region: this.region,
         url: this.discoveryUrl,
       })
-      const response = await this.get(this.discoveryUrl, { accept: 'application/json' }, signal)
+      const previous = this.cached?.advertisedFallbackIps
+      const canReuseAdvertisement = previous !== undefined && previous.expiresAt > Date.now()
+      const bootstrapBudget = Math.max(1, discoveryTimeoutMs - this.probeTimeoutMs - this.fallbackProbeBudgetMs())
+      const bootstrapSignal = canReuseAdvertisement ? withDeadline(signal, bootstrapBudget).signal : signal
+      let response: Response
+      try {
+        response = await this.get(this.discoveryUrl, { accept: 'application/json' }, bootstrapSignal)
+      } catch (error) {
+        if (!canReuseAdvertisement || signal.aborted || previous.expiresAt <= Date.now()) throw error
+        this.logger?.debug?.('[Qoder Endpoint Discovery] Reprobing cached candidates after a discovery connection failure', {
+          region: this.region,
+        })
+        return await this.probeTopology(previous.eligibleByCategory, previous, signal)
+      }
       if (!response.ok) {
         cancelResponseBody(response)
         this.logger?.debug?.('[Qoder Endpoint Discovery] Public endpoints request failed', {
@@ -333,7 +426,6 @@ export class QoderInferenceEndpointDiscovery {
         url: this.discoveryUrl,
         status: response.status,
         contentType: response.headers.get('content-type'),
-        rawBody: text,
         durationMs: Math.round(performance.now() - startedAt),
       })
       const parsed = parseDiscoveryPayload(text)
@@ -348,8 +440,6 @@ export class QoderInferenceEndpointDiscovery {
       this.logger?.debug?.('[Qoder Endpoint Discovery] Parsed endpoint candidates', {
         region: this.region,
         encoding: parsed.encoding,
-        decodedBody: parsed.decodedBody,
-        payload: parsed.payload,
         candidateCounts: Object.fromEntries(
           qoderEndpointCategories.map(category => [category, parsed.candidatesByCategory[category].length]),
         ),
@@ -357,8 +447,10 @@ export class QoderInferenceEndpointDiscovery {
         durationMs: Math.round(performance.now() - startedAt),
       })
 
-      const topology = await this.probeTopology(eligibleByCategory, signal)
-      if (topology !== undefined) {
+      const advertisedFallbackIps = collectAdvertisedFallbackIps(eligibleByCategory, parsed.fallbackIpMap, parsed.fallbackExpiresAt)
+      const result = await this.probeTopology(eligibleByCategory, advertisedFallbackIps, signal)
+      if (result !== undefined) {
+        const { topology } = result
         const selected = Object.fromEntries(
           qoderEndpointCategories.map(category => [category, topology[category][0] ?? null]),
         )
@@ -371,7 +463,7 @@ export class QoderInferenceEndpointDiscovery {
           durationMs: Math.round(performance.now() - startedAt),
           ttlMs: endpointTtlMs,
         })
-        return topology
+        return result
       }
       this.logger?.debug?.('[Qoder Endpoint Discovery] Falling back to static endpoint', {
         region: this.region,
@@ -395,8 +487,9 @@ export class QoderInferenceEndpointDiscovery {
 
   private async probeTopology(
     eligibleByCategory: QoderEndpointTopology,
+    advertisedFallbackIps: AdvertisedFallbackIps | undefined,
     signal: AbortSignal,
-  ): Promise<QoderEndpointTopology | undefined> {
+  ): Promise<DiscoveredTopology | undefined> {
     const uniqueTargets = new Map<string, QoderDiscoveredEndpoint>()
     for (const category of qoderEndpointCategories) {
       for (const endpoint of eligibleByCategory[category]) {
@@ -408,19 +501,31 @@ export class QoderInferenceEndpointDiscovery {
     signal.throwIfAborted()
 
     const probeController = new AbortController()
-    const probeSignal = withDeadline(AbortSignal.any([signal, probeController.signal]), this.probeTimeoutMs).signal
+    const probeSignal = AbortSignal.any([signal, probeController.signal])
+    const domainSignal = withDeadline(probeSignal, this.probeTimeoutMs).signal
     const ranks = new Map<string, number>()
+    const fallbackIps = new Map<string, VerifiedFallbackIp>()
     let nextRank = 0
     try {
       await Promise.all([...uniqueTargets.entries()].map(async ([key, endpoint]) => {
-        const ok = await this.probe(endpoint, probeSignal)
-        if (!ok) return
+        const hostname = new URL(endpoint.origin).hostname
+        const fallbackExpiresAt = advertisedFallbackIps?.expiresAt ?? 0
+        const addresses = (fallbackExpiresAt > Date.now() && advertisedFallbackIps?.byHostname.get(hostname)) || []
+        const result = await this.probeEndpoint(endpoint, addresses, fallbackExpiresAt, domainSignal, probeSignal)
+        if (result === undefined) return
         ranks.set(key, nextRank++)
+        if (result.fallback !== undefined) fallbackIps.set(key, result.fallback)
       }))
     } finally {
       if (!probeController.signal.aborted) probeController.abort('probe finished')
     }
     signal.throwIfAborted()
+    for (const [key, fallback] of fallbackIps) {
+      if (fallback.expiresAt <= Date.now()) {
+        fallbackIps.delete(key)
+        ranks.delete(key)
+      }
+    }
     if (ranks.size === 0) return undefined
 
     const sortHealthy = (endpoints: readonly QoderDiscoveredEndpoint[]): QoderDiscoveredEndpoint[] =>
@@ -429,19 +534,56 @@ export class QoderInferenceEndpointDiscovery {
         .sort((left, right) => ranks.get(endpointKey(left))! - ranks.get(endpointKey(right))!)
 
     return {
-      center: sortHealthy(eligibleByCategory.center),
-      inference: sortHealthy(eligibleByCategory.inference),
-      fastInference: sortHealthy(eligibleByCategory.fastInference),
-      securityInference: sortHealthy(eligibleByCategory.securityInference),
-      openapi: sortHealthy(eligibleByCategory.openapi),
+      topology: {
+        center: sortHealthy(eligibleByCategory.center),
+        inference: sortHealthy(eligibleByCategory.inference),
+        fastInference: sortHealthy(eligibleByCategory.fastInference),
+        securityInference: sortHealthy(eligibleByCategory.securityInference),
+        openapi: sortHealthy(eligibleByCategory.openapi),
+      },
+      fallbackIps,
+      advertisedFallbackIps,
     }
   }
 
-  private async probe(endpoint: QoderDiscoveredEndpoint, signal: AbortSignal): Promise<boolean> {
+  private fallbackProbeBudgetMs(): number {
+    return Math.max(1, Math.floor(this.probeTimeoutMs / 2))
+  }
+
+  private async probeEndpoint(
+    endpoint: QoderDiscoveredEndpoint,
+    addresses: readonly string[],
+    expiresAt: number,
+    domainSignal: AbortSignal,
+    signal: AbortSignal,
+  ): Promise<{ fallback?: VerifiedFallbackIp } | undefined> {
+    const domain = await this.probe(endpoint, domainSignal)
+    if (domain === 'healthy') return {}
+    if (domain !== 'unreachable' || addresses.length === 0) return undefined
+
+    const fallbackBudget = this.fallbackProbeBudgetMs()
+    const fallbackSignal = withDeadline(signal, fallbackBudget).signal
+    const addressBudget = Math.max(1, Math.floor(fallbackBudget / addresses.length))
+    for (const ip of addresses) {
+      if (fallbackSignal.aborted || expiresAt <= Date.now()) break
+      const probeSignal = addresses.length === 1 ? fallbackSignal : withDeadline(fallbackSignal, addressBudget).signal
+      if (await this.probe(endpoint, probeSignal, ip) === 'healthy' && expiresAt > Date.now()) {
+        return { fallback: { ip, expiresAt } }
+      }
+    }
+    return undefined
+  }
+
+  private async probe(
+    endpoint: QoderDiscoveredEndpoint,
+    signal: AbortSignal,
+    ip?: string,
+  ): Promise<'healthy' | 'unhealthy' | 'unreachable'> {
     const startedAt = performance.now()
     const pingUrl = getQoderInferencePingUrl(endpoint.origin)
     try {
-      const response = await this.get(pingUrl, { 'X-Qoder-Region': endpoint.regionHeader }, signal)
+      // Observe HTTP redirects as failed health checks without classifying them as connection failures.
+      const response = await this.get(pingUrl, { 'X-Qoder-Region': endpoint.regionHeader }, signal, ip === undefined ? 'manual' : 'error', ip)
       cancelResponseBody(response)
       const ok = response.ok && !signal.aborted
       this.logger?.debug?.('[Qoder Endpoint Discovery] Probe completed', {
@@ -450,19 +592,21 @@ export class QoderInferenceEndpointDiscovery {
         regionHeader: endpoint.regionHeader,
         status: response.status,
         ok,
+        viaFallbackIp: ip !== undefined,
         durationMs: Math.round(performance.now() - startedAt),
       })
-      return ok
+      return ok ? 'healthy' : 'unhealthy'
     } catch (error) {
       this.logger?.debug?.('[Qoder Endpoint Discovery] Probe failed', redactLogValue({
         region: this.region,
         origin: endpoint.origin,
         regionHeader: endpoint.regionHeader,
         aborted: signal.aborted,
+        viaFallbackIp: ip !== undefined,
         durationMs: Math.round(performance.now() - startedAt),
         error,
       }))
-      return false
+      return 'unreachable'
     }
   }
 }

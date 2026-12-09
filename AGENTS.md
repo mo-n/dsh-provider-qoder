@@ -21,7 +21,7 @@ Refer to `package.json` for dependencies and available scripts. Key verification
 - **Contribution Guidelines**: Before creating a commit or opening a pull request, read and follow [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Branching & Releases**: Follow GitHub Flow with `main` as the sole release branch; merge PRs exclusively via **Squash and Merge**. Releases are triggered by semantic `v*` tags on `main` (e.g., `pnpm run release:patch`).
 - **Commit Conventions**: Follow Conventional Commits. PRs must explain Qoder upstream behavior, reference relevant ADRs/issues, and include screenshots for UI changes along with compatibility notes.
-- **Security Red Lines**: Never commit tokens, secrets, or local credential stores. Maintain lockfile integrity; never weaken TLS verification or introduce unauthorized paid-provider fallbacks.
+- **Security Red Lines**: Never commit tokens, secrets, or local credential stores. Maintain lockfile integrity and never introduce unauthorized paid-provider fallbacks. Preserve normal TLS certificate verification. As a scoped Qoder CLI compatibility exception, Qoder transport may disable certificate verification only for direct HTTPS connections to a validated public fallback IP advertised for an allowlisted Qoder endpoint in that service region. Require unexpired discovery metadata, a successful Qoder health probe before routing business requests, and redirect protection. See ADR-0013 for the loss of authenticated server identity on this path.
 
 ## Agent Guidelines
 

@@ -11,6 +11,7 @@ import { defaultResponseHeaderTimeoutMs } from './request.ts'
 import type { QoderQueueOwner, QoderQueueUpdate } from '../queue.ts'
 import type { QoderHostRun } from '../turn.ts'
 import type { QoderDiscoveredEndpoint } from './endpoint-discovery.ts'
+import type { QoderFallbackIpFetch } from './fallback-ip-fetch.ts'
 import type { QoderMachineIdentityResolvers } from './wire/credentials.ts'
 import type { QoderLogger } from './logging.ts'
 import type { QoderAuthorizationTransport, QoderCredentialLease } from '../authorization.ts'
@@ -57,6 +58,7 @@ export interface QoderTransportOptions extends QoderMachineIdentityResolvers {
   /** Resolve an instance-managed browser authorization; undefined retains legacy PAT behavior. */
   resolveCredential?: (signal?: AbortSignal) => Promise<QoderCredentialLease | undefined>
   fetch?: typeof fetch
+  fetchViaFallbackIp?: QoderFallbackIpFetch
   logger?: QoderLogger
   streamIdleTimeoutMs?: number
   responseHeaderTimeoutMs?: number

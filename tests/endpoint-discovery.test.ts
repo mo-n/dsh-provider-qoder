@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { QoderInferenceEndpointDiscovery } from '../src/qoder/transport/endpoint-discovery.ts'
 import { qoderDecodeBody, qoderEncodeBody } from '../src/qoder/transport/wire/encoding.ts'
 
@@ -30,7 +31,7 @@ test('Global discovery probes all 5 endpoint roles deduplicated in parallel and 
     const url = String(input)
     const headers = new Headers(init?.headers)
     calls.push([url, headers.get('X-Qoder-Region')])
-    assert.equal(init?.redirect, 'error')
+    assert.equal(init?.redirect, url === discoveryUrl ? 'error' : 'manual')
     assert.equal(init?.credentials, 'omit')
     assert.equal(headers.get('authorization'), null)
     assert.equal(init?.method, 'GET')
@@ -103,6 +104,212 @@ test('China discovery uses gateway discovery URL and enforces .qoder.com.cn allo
 
   assert.deepEqual(await endpoints.resolve(), { origin: 'https://cn-infer.qoder.com.cn', regionHeader: 'cn-1' })
   assert.deepEqual(await endpoints.resolve(undefined, 'openapi'), { origin: 'https://cn-openapi.qoder.com.cn', regionHeader: 'cn-2' })
+})
+
+test('Discovery verifies public fallback IPs for the original host and routing region', async t => {
+  let now = 1_000_000
+  t.mock.method(Date, 'now', () => now)
+  const backup = { ...node, url: 'https://backup.qoder.sh' }
+  const calls: Array<[string, string | null, string]> = []
+  let discoveries = 0
+  const endpoints = new QoderInferenceEndpointDiscovery(async input => {
+    if (String(input) === discoveryUrl) {
+      discoveries++
+      return Response.json({
+        inferNodes: [node, backup, { ...node, url: 'https://other.qoder.com.cn' }],
+        centerNodes: [backup],
+        openapiNodes: [node],
+        fallbackIpMap: {
+          'api.qoder.sh': ['127.0.0.1', '10.2.3.4', 'external.test', 17, '1.1.1.1', '1.1.1.1', '8.8.8.8'],
+          'other.qoder.com.cn': ['8.8.4.4'],
+        },
+        fallbackExpiresAt: 1_010,
+      })
+    }
+    if (String(input) === ping) throw new TypeError('Failed to resolve Qoder hostname')
+    assert.equal(String(input), new URL('/algo/api/v1/ping', backup.url).href)
+    return new Response(null, { status: 204 })
+  }, {
+    fetchViaFallbackIp: async (url, init, ip) => {
+      const headers = new Headers(init.headers)
+      calls.push([String(url), headers.get('x-qoder-region'), ip])
+      assert.equal(headers.get('authorization'), null)
+      assert.equal(init.redirect, 'error')
+      return new Response(null, { status: ip === '1.1.1.1' ? 503 : 204 })
+    },
+  })
+
+  assert.deepEqual(await endpoints.resolve(undefined, 'openapi'), route)
+  assert.deepEqual(calls, [[ping, '3', '1.1.1.1'], [ping, '3', '8.8.8.8']])
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), '8.8.8.8')
+  assert.equal(endpoints.fallbackIpFor(node.url, '2'), undefined)
+  assert.equal(endpoints.fallbackIpFor(backup.url, '3'), undefined)
+
+  now = 1_010_000
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), undefined)
+  assert.equal(endpoints.peek('inference')?.origin, backup.url)
+  assert.equal(endpoints.peek('openapi'), undefined)
+  assert.equal(await endpoints.resolve(undefined, 'openapi'), undefined)
+  assert.equal((await endpoints.resolve(undefined, 'center'))?.origin, backup.url)
+  assert.equal(calls.length, 2)
+  assert.equal(discoveries, 1)
+
+  now = 1_300_000
+  assert.equal((await endpoints.resolve(undefined, 'center'))?.origin, backup.url)
+  assert.equal(discoveries, 2)
+})
+
+test('An advertised fallback IP leaves the full hostname probe budget available', async t => {
+  // Control the deadlines rather than depending on timing on a busy test host.
+  const timeouts = new Map<number, AbortController[]>()
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    const controller = new AbortController()
+    const batch = timeouts.get(ms) ?? []
+    batch.push(controller)
+    timeouts.set(ms, batch)
+    return controller.signal
+  })
+  const domainStarted = Promise.withResolvers<void>()
+  const domainResponse = Promise.withResolvers<Response>()
+  const endpoints = new QoderInferenceEndpointDiscovery(async input => {
+    if (String(input) === discoveryUrl) {
+      return Response.json({ inferNodes: [node], fallbackIpMap: { 'api.qoder.sh': ['1.1.1.1'] } })
+    }
+    domainStarted.resolve()
+    return domainResponse.promise
+  }, {
+    probeTimeoutMs: 100,
+    fetchViaFallbackIp: async () => new Response(null, { status: 503 }),
+  })
+
+  const result = endpoints.resolve()
+  await domainStarted.promise
+  for (const deadline of timeouts.get(50) ?? []) deadline.abort()
+  await delay(0)
+  domainResponse.resolve(new Response(null, { status: 204 }))
+  assert.deepEqual(await result, route)
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), undefined)
+})
+
+test('Discovery leaves time for fallback IP probes after a stalled hostname probe', { timeout: 1_000 }, async () => {
+  let hostSignal: AbortSignal | null | undefined
+  const endpoints = new QoderInferenceEndpointDiscovery(async (input, init) => {
+    if (String(input) === discoveryUrl) {
+      return Response.json({ inferNodes: [node], fallbackIpMap: { 'api.qoder.sh': ['1.1.1.1'] } })
+    }
+    hostSignal = init?.signal
+    return new Promise<Response>(() => {})
+  }, {
+    probeTimeoutMs: 100,
+    fetchViaFallbackIp: async (_url, init) => {
+      assert.equal(hostSignal?.aborted, true)
+      assert.equal(init.signal?.aborted, false)
+      return new Response(null, { status: 204 })
+    },
+  })
+
+  assert.deepEqual(await endpoints.resolve(), route)
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), '1.1.1.1')
+})
+
+test('Discovery ignores malformed fallback metadata and never probes an IP after a hostname HTTP response', async () => {
+  for (const [status, expiresAt] of [[302, undefined], [503, undefined], [undefined, 'invalid']] as const) {
+    let fallbackProbes = 0
+    const endpoints = new QoderInferenceEndpointDiscovery(async (input, init) => {
+      if (String(input) === discoveryUrl) {
+        return Response.json({
+          inferNodes: [node],
+          fallbackIpMap: { 'api.qoder.sh': ['1.1.1.1'] },
+          fallbackExpiresAt: expiresAt,
+        })
+      }
+      if (status === undefined) throw new TypeError('Failed to resolve Qoder hostname')
+      assert.equal(init?.redirect, 'manual')
+      return new Response(null, { status, headers: { location: 'https://external.test' } })
+    }, {
+      fetchViaFallbackIp: async () => {
+        fallbackProbes++
+        return new Response(null, { status: 204 })
+      },
+    })
+    assert.equal(await endpoints.resolve(), undefined)
+    assert.equal(fallbackProbes, 0)
+  }
+})
+
+test('Runtime network failure reprobes fallback IPs and clears the pin when the domain recovers', async t => {
+  let now = 1_000_000
+  t.mock.method(Date, 'now', () => now)
+  let reachableByDomain = true
+  let advertisedIp = '1.1.1.1'
+  const attemptedIps: string[] = []
+  const endpoints = new QoderInferenceEndpointDiscovery(async input => {
+    if (String(input) === discoveryUrl) {
+      return Response.json({ inferNodes: [node], fallbackIpMap: { 'api.qoder.sh': [advertisedIp] } })
+    }
+    if (reachableByDomain) return new Response(null, { status: 204 })
+    throw new TypeError('Failed to connect via Qoder hostname')
+  }, {
+    fetchViaFallbackIp: async (_url, _init, ip) => {
+      attemptedIps.push(ip)
+      return new Response(null, { status: 204 })
+    },
+  })
+  await endpoints.warmup()
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), undefined)
+
+  const reprobe = async () => {
+    endpoints.resolveRoute('inference').onNetworkFailure?.()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.deepEqual(endpoints.peek('inference'), route)
+    now += 15_000
+  }
+  reachableByDomain = false
+  await reprobe()
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), '1.1.1.1')
+
+  advertisedIp = '8.8.8.8'
+  await reprobe()
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), '8.8.8.8')
+
+  reachableByDomain = true
+  await reprobe()
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), undefined)
+  assert.deepEqual(attemptedIps, ['1.1.1.1', '8.8.8.8'])
+})
+
+test('A discovery hostname outage reuses cached advertisements only within their original TTL', async t => {
+  let now = 1_000_000
+  t.mock.method(Date, 'now', () => now)
+  let dnsAvailable = true
+  const attemptedIps: string[] = []
+  const endpoints = new QoderInferenceEndpointDiscovery(async input => {
+    if (!dnsAvailable) throw new TypeError('Failed to resolve Qoder hostname')
+    if (String(input) === discoveryUrl) {
+      return Response.json({ inferNodes: [node], fallbackIpMap: { 'api.qoder.sh': ['1.1.1.1'] } })
+    }
+    return new Response(null, { status: 204 })
+  }, {
+    fetchViaFallbackIp: async (_url, _init, ip) => {
+      attemptedIps.push(ip)
+      return new Response(null, { status: 204 })
+    },
+  })
+  await endpoints.warmup()
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), undefined)
+
+  dnsAvailable = false
+  now += 60_000
+  endpoints.resolveRoute('inference').onNetworkFailure?.()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.deepEqual(endpoints.peek('inference'), route)
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), '1.1.1.1')
+  assert.deepEqual(attemptedIps, ['1.1.1.1'])
+
+  now += 4 * 60_000
+  assert.equal(endpoints.fallbackIpFor(node.url, '3'), undefined)
+  assert.equal(await endpoints.resolve(), undefined)
+  assert.deepEqual(attemptedIps, ['1.1.1.1'])
 })
 
 test('Non-blocking peek returns static fallback before warmup and uses SWR after expiry', async t => {
@@ -388,6 +595,7 @@ test('Global discovery emits redacted debug logs across selection, caching, and 
   const encodedPayload = {
     openapiNodes: [{ url: 'https://openapi.qoder.sh', region: 1 }],
     inferNodes: [{ ...node, region: 2 }, node],
+    accountToken: 'encoded-discovery-secret',
   }
   const decodedJson = JSON.stringify(encodedPayload)
   const encodedBody = qoderEncodeBody(decodedJson)
@@ -411,10 +619,11 @@ test('Global discovery emits redacted debug logs across selection, caching, and 
     '[Qoder Endpoint Discovery] Using cached result',
   ])
   assert.equal(debugLogs[1]?.[1].status, 200)
-  assert.equal(debugLogs[1]?.[1].rawBody, encodedBody)
   assert.equal(debugLogs[2]?.[1].encoding, 'qoder-encoded')
-  assert.equal(debugLogs[2]?.[1].decodedBody, decodedJson)
-  assert.deepEqual(debugLogs[2]?.[1].payload, encodedPayload)
+  assert.deepEqual(debugLogs[2]?.[1].candidateCounts, { center: 0, inference: 2, fastInference: 0, securityInference: 0, openapi: 1 })
+  const loggedEncodedResponse = JSON.stringify(debugLogs)
+  assert.equal(loggedEncodedResponse.includes(encodedBody), false)
+  assert.equal(loggedEncodedResponse.includes(encodedPayload.accountToken), false)
   assert.deepEqual((debugLogs[2]?.[1].eligibleEndpoints as { inference: unknown[] }).inference, [{ origin: node.url, regionHeader: '2' }, route])
   const probeLogs = debugLogs.filter(([message]) => message === '[Qoder Endpoint Discovery] Probe completed')
   assert.equal(probeLogs.length, 2)
@@ -429,8 +638,7 @@ test('Global discovery emits redacted debug logs across selection, caching, and 
   assert.equal(debugLogs[6]?.[1].fallback, false)
 
   const failureLogs: Array<[string, Record<string, unknown>]> = []
-  const plainPayload = { inferNodes: [node] }
-  const plainBody = JSON.stringify(plainPayload)
+  const plainPayload = { inferNodes: [node], accountToken: 'plain-discovery-secret' }
   const failing = new QoderInferenceEndpointDiscovery(async input => {
     if (String(input) === discoveryUrl) return Response.json(plainPayload)
     throw new Error('connect failed with Bearer jt-secret-token')
@@ -450,10 +658,24 @@ test('Global discovery emits redacted debug logs across selection, caching, and 
     '[Qoder Endpoint Discovery] Falling back to static endpoint',
     '[Qoder Endpoint Discovery] Using cached result',
   ])
-  assert.equal(failureLogs[1]?.[1].rawBody, plainBody)
   assert.equal(failureLogs[2]?.[1].encoding, 'json')
-  assert.deepEqual(failureLogs[2]?.[1].payload, plainPayload)
+  assert.equal(JSON.stringify(failureLogs).includes(plainPayload.accountToken), false)
   assert.match(String((failureLogs[3]?.[1].error as { message?: string }).message), /Bearer \[REDACTED\]/)
   assert.equal(failureLogs[4]?.[1].reason, 'no_reachable_candidate')
   assert.equal(failureLogs[5]?.[1].fallback, true)
+})
+
+test('Malformed discovery responses log a diagnostic without quoting decoded response text', async () => {
+  const malformedBody = qoderEncodeBody('private-value-in-invalid-json')
+  const logs: unknown[] = []
+  const endpoints = new QoderInferenceEndpointDiscovery(async input => {
+    assert.equal(String(input), discoveryUrl)
+    return new Response(malformedBody)
+  }, { debug: (message, ...details) => logs.push([message, ...details]) })
+
+  assert.equal(await endpoints.resolve(), undefined)
+  const diagnostics = JSON.stringify(logs)
+  assert.match(diagnostics, /Invalid Qoder endpoint discovery response/)
+  assert.equal(diagnostics.includes(malformedBody), false)
+  assert.equal(diagnostics.includes('private-value-in-invalid-json'), false)
 })

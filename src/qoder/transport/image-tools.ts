@@ -1,6 +1,6 @@
 /** Qoder image search, generation, and download protocols. */
 import { randomUUID } from 'node:crypto'
-import { BlockList, isIP } from 'node:net'
+import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -11,6 +11,7 @@ import type { QoderLogger } from './logging.ts'
 import { imageResponseDiagnostic, inspectImageUrl } from './image-diagnostics.ts'
 import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { getQoderImageToolUrl, type QoderRegion } from './endpoints.ts'
+import { isPublicIpAddress } from './public-ip.ts'
 import { buildAuthHeaders, type CosyCredentials } from './wire/cosy.ts'
 import { qoderEncodeBody } from './wire/encoding.ts'
 import { qoderTurnTracker, qoderSessionId } from './wire/prepare.ts'
@@ -227,22 +228,6 @@ export async function searchImages(request: QoderImageSearchRequest, deps: Image
     throw new QoderImageSearchError(auth ? 'auth' : 'http', requestId, { httpStatus })
   }
 }
-/** Each download hop must connect only to verified public addresses. */
-const privateNetworks = new BlockList()
-for (const [address, prefix] of [
-  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
-  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24],
-  ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24],
-  ['224.0.0.0', 4], ['240.0.0.0', 4],
-] as const) privateNetworks.addSubnet(address, prefix, 'ipv4')
-privateNetworks.addSubnet('2001::', 23, 'ipv6')
-privateNetworks.addSubnet('2002::', 16, 'ipv6')
-privateNetworks.addSubnet('2001:db8::', 32, 'ipv6')
-privateNetworks.addSubnet('3fff::', 20, 'ipv6')
-function publicAddress(address: string): boolean {
-  if (isIP(address) === 4) return !privateNetworks.check(address, 'ipv4')
-  return isIP(address) === 6 && /^[23]/u.test(address) && !privateNetworks.check(address, 'ipv6')
-}
 async function downloadUrl(raw: string, deps: ImageToolDependencies, signal: AbortSignal, onValidated?: (hostname: string) => void): Promise<{ url: string; addresses: readonly string[] }> {
   const diagnostic = inspectImageUrl(raw)
   if (diagnostic.rejection || diagnostic.protocol === 'data:') throw new Error('Unsafe image URL')
@@ -250,12 +235,12 @@ async function downloadUrl(raw: string, deps: ImageToolDependencies, signal: Abo
   onValidated?.(url.hostname)
   const hostname = url.hostname.replace(/^\[|\]$/gu, '')
   if (isIP(hostname)) {
-    if (!publicAddress(hostname)) throw new Error('Unsafe image address')
+    if (!isPublicIpAddress(hostname)) throw new Error('Unsafe image address')
     return { url: url.href, addresses: [hostname] }
   }
   const lookupAddresses = deps.resolveDownloadAddresses ?? (async (hostname: string) => (await lookup(hostname, { all: true, verbatim: true })).map(entry => entry.address))
   const addresses = await abortableImageOperation(lookupAddresses(url.hostname), signal)
-  if (!addresses.length || addresses.some(address => !publicAddress(address))) throw new Error('Unsafe image address')
+  if (!addresses.length || addresses.some(address => !isPublicIpAddress(address))) throw new Error('Unsafe image address')
   return { url: url.href, addresses }
 }
 /** Connect to a checked address while preserving the original hostname/TLS SNI.
@@ -264,7 +249,7 @@ async function downloadUrl(raw: string, deps: ImageToolDependencies, signal: Abo
 export function pinnedDownload(url: string, init: RequestInit, addresses: readonly string[], requestImpl: typeof httpsRequest = new URL(url).protocol === 'http:' ? httpRequest : httpsRequest): Promise<Response> {
   const signal = init.signal
   const candidates = [...new Set(addresses)]
-  if (!candidates.length || candidates.some(address => !publicAddress(address))) return Promise.reject(new Error('Unsafe image address'))
+  if (!candidates.length || candidates.some(address => !isPublicIpAddress(address))) return Promise.reject(new Error('Unsafe image address'))
   const attempt = (address: string): Promise<Response> => new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return }
     let responded = false

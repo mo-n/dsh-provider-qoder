@@ -481,6 +481,62 @@ for (const scenario of [
   })
 }
 
+test('QoderTransport uses the verified fallback IP for inference and its run finalization', async () => {
+  const host = 'infer-edge.qoder.sh'
+  const ip = '1.1.1.1'
+  const paths: string[] = []
+  const listeners: Array<(end: { stage: 'complete'; endedAt: number }) => Promise<void>> = []
+  const run = {
+    id: 'ip-fallback-run',
+    onEnd: (listener: (end: { stage: 'complete'; endedAt: number }) => Promise<void>) => { listeners.push(listener) },
+  }
+  const transport = createQoderTransport({
+    region: 'global',
+    endpointDiscovery: true,
+    resolvePat: async () => 'pt-offline',
+    resolveMachineId: () => 'offline-machine',
+    captureQueueLeaseOwner: () => ({ run, retain: () => true }),
+    fetch: async input => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-offline' })
+      if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'offline-user' })
+      if (url.pathname === '/jarv/api/v1/endpoints/public/encoded') {
+        return Response.json({
+          inferNodes: [{ url: `https://${host}`, type: 'public', region: '3' }],
+          fallbackIpMap: { [host]: [ip] },
+        })
+      }
+      assert.equal(url.pathname, '/algo/api/v1/ping')
+      assert.equal(url.hostname, host)
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('DNS unavailable'), { code: 'EAI_AGAIN' }) })
+    },
+    fetchViaFallbackIp: async (input, init, address) => {
+      const url = new URL(input)
+      const headers = new Headers(init.headers)
+      assert.equal(url.origin, `https://${host}`)
+      assert.equal(address, ip)
+      assert.equal(headers.get('X-Qoder-Region'), '3')
+      paths.push(url.pathname)
+      if (url.pathname === '/algo/api/v1/ping') {
+        assert.equal(headers.has('authorization'), false)
+        return new Response(null, { status: 204 })
+      }
+      assert.match(headers.get('authorization') ?? '', /^Bearer COSY\./)
+      return url.pathname === '/algo/api/v2/service/business/finish'
+        ? Response.json({}) : new Response('data: [DONE]\n\n')
+    },
+  })
+
+  await transport.warmupEndpoints?.()
+  for await (const _chunk of transport.stream({ ...textRequest(), sessionId: 'sess-1' as never })) continue
+  for (const listener of listeners) await listener({ stage: 'complete', endedAt: Date.now() })
+  assert.deepEqual(paths, [
+    '/algo/api/v1/ping',
+    '/algo/api/v2/service/pro/sse/agent_chat_generation',
+    '/algo/api/v2/service/business/finish',
+  ])
+})
+
 test('QoderTransport routes openapi, center, and catalog endpoints and decodes encoded OpenAPI payloads', async () => {
   const { qoderEncodeBody } = await import('../src/qoder/transport/wire/encoding.ts')
   const seenHosts = new Map<string, string | null>()
