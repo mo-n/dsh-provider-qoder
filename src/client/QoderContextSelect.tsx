@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { contextTiersOf, formatContextTokens, type QoderCatalogModel } from '../qoder/catalog.ts'
 import type { QoderRegion } from '../qoder/region.ts'
 import { QODER_PROVIDER_ID } from '../dsh/provider.ts'
+import { QODER_SETTING_DEFAULTS } from '../dsh/settings-contract.ts'
 import type { QoderCredentialCopy } from './locales.ts'
 import { modelsOf, regionOf, type QoderCredentialOperations } from './credential-operations.ts'
 import { isQoderProvider } from './context-selection.ts'
@@ -44,7 +45,7 @@ export function QoderContextSelect(props: QoderContextSelectProps) {
   }>('modelSelection') : undefined
   const pressure = useProjection ? useProjection<{ contextWindow?: number }>('contextPressure') : undefined
   if (!operations || !directoryState) return null
-  if (modelSnapshot?.value?.showContextSelect === false) return null
+  if (!(modelSnapshot?.value?.showContextSelect ?? QODER_SETTING_DEFAULTS.showContextSelect)) return null
   const projectedCurrent = modelProj?.next ?? modelProj?.lastUsed
 
   const current = directoryState?.current ?? (projectedCurrent?.model ? {

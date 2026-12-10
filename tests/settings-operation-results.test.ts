@@ -68,21 +68,23 @@ test('bare false and rejected settings writes retain unknown completion despite 
   f.form.mutate = async () => false
   const operations = f.operations()
   for (const result of await Promise.all([
-    operations.storeRegion('china'), operations.storeModels('china', []), operations.storeWebSearchMode('disabled'),
-    operations.storeImageSearchEnabled(false), operations.storeImageGenEnabled(false),
+    operations.storeSetting('region', 'china'), operations.storeModels('china', []), operations.storeSetting('webSearchMode', 'disabled'),
+    operations.storeSetting('imageSearchEnabled', false), operations.storeSetting('imageGenEnabled', false),
+    operations.storeSetting('showContextSelect', false),
   ])) {
     const error = errorOf(result)
     assert.equal(error.cause, 'unknown')
     assert.equal(error.outcome, 'unknown')
   }
-  assert.equal(log.mock.callCount(), 5)
+  assert.equal(log.mock.callCount(), 6)
   let attempted = 0
   f.form.set = async () => { attempted++; throw Object.assign(new Error(secret), { code: 'ECONNRESET', details: { token: secret } }) }
-  const error = errorOf(await operations.storeRegion('china'))
+  const error = errorOf(await operations.storeSetting('region', 'china'))
   assert.equal(error.cause, 'connection')
   assert.equal(error.outcome, 'unknown')
+  assert.equal(error.diagnostic.operation, 'storeSetting:region')
   assert.equal(attempted, 1)
-  assert.equal(log.mock.callCount(), 6)
+  assert.equal(log.mock.callCount(), 7)
   assert.doesNotMatch(JSON.stringify(log.mock.calls), new RegExp(secret))
 })
 

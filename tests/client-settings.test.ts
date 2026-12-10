@@ -530,11 +530,8 @@ test('client settings mounts with declared services and reports rejected writes'
   assert.deepEqual([...plugin.inject], ['slots', 'locale', 'remote', 'remote.credentials', 'configForms'])
   let namespace: string | undefined
   let operations!: {
-    storeRegion(region: string): Promise<OperationResult<void>>
     storeModels(region: string, models: unknown[]): Promise<OperationResult<void>>
-    storeWebSearchMode(mode: string): Promise<OperationResult<void>>
-    storeImageSearchEnabled(enabled: boolean): Promise<OperationResult<void>>
-    storeImageGenEnabled(enabled: boolean): Promise<OperationResult<void>>
+    storeSetting(key: string, value: unknown): Promise<OperationResult<void>>
   }
   let accepted: boolean | undefined
   const writes: unknown[] = []
@@ -588,21 +585,23 @@ test('client settings mounts with declared services and reports rejected writes'
   await plugin.apply(guardedContext(declared))
   assert.equal(namespace, 'provider-qoder')
   assert.deepEqual(registeredSlots, ['settings.section', 'settings.models.footer', 'conversation.input.dock'])
-  assert.equal((await operations.storeRegion('china')).ok, true)
+  assert.equal((await operations.storeSetting('region', 'china')).ok, true)
   accepted = false
-  assert.equal((await operations.storeRegion('global')).ok, false)
+  assert.equal((await operations.storeSetting('region', 'global')).ok, false)
   assert.equal((await operations.storeModels('china', [])).ok, false)
-  assert.equal((await operations.storeWebSearchMode('disabled')).ok, false)
-  assert.equal((await operations.storeImageSearchEnabled(false)).ok, false)
-  assert.equal((await operations.storeImageGenEnabled(false)).ok, false)
+  assert.equal((await operations.storeSetting('webSearchMode', 'disabled')).ok, false)
+  assert.equal((await operations.storeSetting('imageSearchEnabled', false)).ok, false)
+  assert.equal((await operations.storeSetting('imageGenEnabled', false)).ok, false)
+  assert.equal((await operations.storeSetting('showContextSelect', false)).ok, false)
   accepted = true
-  assert.equal((await operations.storeImageSearchEnabled(true)).ok, true)
-  assert.equal((await operations.storeImageGenEnabled(true)).ok, true)
+  assert.equal((await operations.storeSetting('imageSearchEnabled', true)).ok, true)
+  assert.equal((await operations.storeSetting('imageGenEnabled', true)).ok, true)
+  assert.equal((await operations.storeSetting('showContextSelect', true)).ok, true)
   assert.deepEqual(JSON.parse(JSON.stringify(writes.slice(4))), [
-    ['imageSearchEnabled', false], ['imageGenEnabled', false],
-    ['imageSearchEnabled', true], ['imageGenEnabled', true],
+    ['imageSearchEnabled', false], ['imageGenEnabled', false], ['showContextSelect', false],
+    ['imageSearchEnabled', true], ['imageGenEnabled', true], ['showContextSelect', true],
   ])
-  assert.equal(writes.length, 8)
+  assert.equal(writes.length, 10)
   assert.deepEqual(JSON.parse(JSON.stringify(writes[2])), [{
     op: 'set', path: ['modelsByRegion', 'china'], value: [],
   }])

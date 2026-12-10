@@ -1,10 +1,24 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { IconChevronDownOutlineRegular, Menu, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { QoderWebSearchMode } from '../dsh/config.ts'
+import { QODER_SETTING_DEFAULTS, type QoderClientSettings, type QoderWebSearchMode } from '../dsh/settings-contract.ts'
 import type { QoderCredentialInjected, QoderModelSettingsSnapshot } from './credential-operations.ts'
 import { operationNotice, type OperationResult } from './operation-result.ts'
 import type { QoderCredentialCopy } from './locales.ts'
 import css from './QoderCredentialCard.module.css'
+
+export type QoderFeatureToggleKey = {
+  [K in keyof QoderClientSettings]-?: NonNullable<QoderClientSettings[K]> extends boolean ? K : never
+}[keyof QoderClientSettings]
+
+export const FEATURE_TOGGLES: readonly {
+  key: QoderFeatureToggleKey
+  label: QoderCredentialCopy
+  hint: QoderCredentialCopy
+}[] = [
+  { key: 'imageSearchEnabled', label: 'imageSearchLabel', hint: 'imageSearchHint' },
+  { key: 'imageGenEnabled', label: 'imageGenLabel', hint: 'imageGenHint' },
+  { key: 'showContextSelect', label: 'contextSelectSettingLabel', hint: 'contextSelectSettingHint' },
+]
 
 export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCredentialInjected, 'operations' | 't'> & {
   snapshot: QoderModelSettingsSnapshot
@@ -19,7 +33,7 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
     return () => { mounted.current = false }
   }, [])
   const writable = snapshot.status === 'ready' && snapshot.writable && !saving
-  const mode = snapshot.value?.webSearchMode ?? 'auto'
+  const mode = snapshot.value?.webSearchMode ?? QODER_SETTING_DEFAULTS.webSearchMode
   const save = async (write: () => Promise<OperationResult<void>>) => {
     if (!writable || pending.current) return
     pending.current = true
@@ -54,7 +68,7 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
           onSelect={id => {
             setSearchMenuOpen(false)
             const selected = searchModes.find(([value]) => value === id)?.[0]
-            if (selected !== undefined && mode !== selected) void save(() => operations.storeWebSearchMode(selected))
+            if (selected !== undefined && mode !== selected) void save(() => operations.storeSetting('webSearchMode', selected))
           }}
           align="end"
           portal
@@ -70,33 +84,17 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
         />
       </div>
     </div>
-    <div className={`${css.featureSetting} ${css.featureToggleRow}`}>
-      <span className={css.featureDescription}>
-        <span className={css.featureTitle}>{t('imageSearchLabel')}</span>
-        <span className={css.featureHint}>{t('imageSearchHint')}</span>
-      </span>
-      <Switch label={t('imageSearchLabel')} title={t('imageSearchHint')}
-        checked={snapshot.value?.imageSearchEnabled ?? true} disabled={!writable}
-        onChange={enabled => { void save(() => operations.storeImageSearchEnabled(enabled)) }} />
-    </div>
-    <div className={`${css.featureSetting} ${css.featureToggleRow}`}>
-      <span className={css.featureDescription}>
-        <span className={css.featureTitle}>{t('imageGenLabel')}</span>
-        <span className={css.featureHint}>{t('imageGenHint')}</span>
-      </span>
-      <Switch label={t('imageGenLabel')} title={t('imageGenHint')}
-        checked={snapshot.value?.imageGenEnabled ?? true} disabled={!writable}
-        onChange={enabled => { void save(() => operations.storeImageGenEnabled(enabled)) }} />
-    </div>
-    <div className={`${css.featureSetting} ${css.featureToggleRow}`}>
-      <span className={css.featureDescription}>
-        <span className={css.featureTitle}>{t('contextSelectSettingLabel')}</span>
-        <span className={css.featureHint}>{t('contextSelectSettingHint')}</span>
-      </span>
-      <Switch label={t('contextSelectSettingLabel')} title={t('contextSelectSettingHint')}
-        checked={snapshot.value?.showContextSelect ?? true} disabled={!writable}
-        onChange={enabled => { void save(() => operations.storeShowContextSelect(enabled)) }} />
-    </div>
+    {FEATURE_TOGGLES.map(item => (
+      <div key={item.key} className={`${css.featureSetting} ${css.featureToggleRow}`}>
+        <span className={css.featureDescription}>
+          <span className={css.featureTitle}>{t(item.label)}</span>
+          <span className={css.featureHint}>{t(item.hint)}</span>
+        </span>
+        <Switch label={t(item.label)} title={t(item.hint)}
+          checked={snapshot.value?.[item.key] ?? QODER_SETTING_DEFAULTS[item.key]} disabled={!writable}
+          onChange={enabled => { void save(() => operations.storeSetting(item.key, enabled)) }} />
+      </div>
+    ))}
     {failed ? <p className={css.error} role="alert">{t(failed)}</p> : null}
   </section>
 }

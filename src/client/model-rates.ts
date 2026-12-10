@@ -1,5 +1,6 @@
 import type { QoderModelRate } from '../dsh/rpc-channel.ts'
 import type { QoderRegion } from '../qoder/region.ts'
+import { QODER_SETTING_DEFAULTS } from '../dsh/settings-contract.ts'
 import type { QoderRpcCaller } from './rpc-client.ts'
 import { regionOf, type QoderModelSettingsSection } from './credential-operations.ts'
 
@@ -24,7 +25,7 @@ export function createModelRates(rpc: QoderRpcCaller, settings: ModelRatesSettin
 
   const enabledRegion = () => {
     const { value } = settings.getSnapshot()
-    if (value !== undefined && value.showModelRates !== false) return regionOf(value)
+    if (value !== undefined && (value.showModelRates ?? QODER_SETTING_DEFAULTS.showModelRates)) return regionOf(value)
   }
 
   const refresh = (nextRegion: QoderRegion | undefined) => {

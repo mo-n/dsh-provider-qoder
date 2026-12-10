@@ -1,7 +1,7 @@
 import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import type { QoderSessionTierScope, QoderSessionTierSelection } from '../dsh/rpc-channel.ts'
 import type { QoderRegion } from '../qoder/region.ts'
-import type { QoderAuthorizationOperations, QoderCredentialStatus, QoderModelSettingsSnapshot } from './credential-operations.ts'
+import type { QoderAuthorizationOperations, QoderCredentialStatus, QoderModelSettingsSnapshot, QoderStoreSetting } from './credential-operations.ts'
 import { isEnvironmentCredentialSource, qoderCredentialRef } from '../dsh/credential-contract.ts'
 import { regionOf } from './credential-operations.ts'
 import { failure, operationCause, success, type OperationResult } from './operation-result.ts'
@@ -49,6 +49,7 @@ export function createSettingsOperations(credentials: QoderCredentialsRemote, fo
     }
   }
   const readTier = (scope: QoderSessionTierScope) => rpc.call('readSessionTier', scope)
+  const storeSetting: QoderStoreSetting = (key, value) => setting(`storeSetting:${key}`, () => form.set(key, value))
   return {
     describePat,
     describe: async (): Promise<OperationResult<QoderCredentialStatus>> => {
@@ -128,11 +129,7 @@ export function createSettingsOperations(credentials: QoderCredentialsRemote, fo
     storeModels: (region: QoderRegion, models: unknown[]) => setting('storeModels', () => form.mutate([{
       op: 'set', path: ['modelsByRegion', region], value: JSON.parse(JSON.stringify(models)),
     }])),
-    storeRegion: (region: QoderRegion) => setting('storeRegion', () => form.set('region', region)),
-    storeWebSearchMode: (mode: import('../dsh/config.ts').QoderWebSearchMode) => setting('storeWebSearchMode', () => form.set('webSearchMode', mode)),
-    storeImageSearchEnabled: (enabled: boolean) => setting('storeImageSearchEnabled', () => form.set('imageSearchEnabled', enabled)),
-    storeImageGenEnabled: (enabled: boolean) => setting('storeImageGenEnabled', () => form.set('imageGenEnabled', enabled)),
-    storeShowContextSelect: (enabled: boolean) => setting('storeShowContextSelect', () => form.set('showContextSelect', enabled)),
+    storeSetting,
     readSessionTier: async (scope: QoderSessionTierScope): Promise<OperationResult<QoderSessionTierSelection>> => {
       try { const result = await readTier(scope); return result.ok ? result : failure('readSessionTier', 'read-context-tier', result.error, { context: scope }) }
       catch (error) { return failure('readSessionTier', 'read-context-tier', error, { context: scope }) }

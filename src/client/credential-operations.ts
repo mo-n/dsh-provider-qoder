@@ -3,10 +3,16 @@ import type { OperationResult } from './operation-result.ts'
 import type { QoderAccountInfo } from '../qoder/account.ts'
 import { defaultModels, type QoderCatalogModel } from '../qoder/catalog.ts'
 import type { QoderRegion } from '../qoder/region.ts'
-import type { QoderWebSearchMode } from '../dsh/config.ts'
+import type { QoderModelsByRegion } from '../dsh/config.ts'
+import { QODER_SETTING_DEFAULTS, type QoderClientSettings } from '../dsh/settings-contract.ts'
 import type { QoderCatalogEdit, QoderCatalogStatus, QoderSessionTierScope, QoderSessionTierSelection, QoderRpcResult } from '../dsh/rpc-channel.ts'
 import type { QoderCredentialCopy } from './locales.ts'
 import type { QoderAuthorizationView } from '../qoder/authorization.ts'
+
+export type QoderStoreSetting = <K extends keyof QoderClientSettings>(
+  key: K,
+  value: NonNullable<QoderClientSettings[K]>,
+) => Promise<OperationResult<void>>
 
 export interface QoderAuthorizationOperations {
   read(region: QoderRegion): Promise<QoderRpcResult<QoderAuthorizationView>>
@@ -25,11 +31,7 @@ export interface QoderCredentialOperations {
   getModelSnapshot(): QoderModelSettingsSnapshot
   subscribeModels(listener: () => void): () => void
   storeModels(region: QoderRegion, models: QoderCatalogModel[]): Promise<OperationResult<void>>
-  storeRegion(region: QoderRegion): Promise<OperationResult<void>>
-  storeWebSearchMode(mode: QoderWebSearchMode): Promise<OperationResult<void>>
-  storeImageSearchEnabled(enabled: boolean): Promise<OperationResult<void>>
-  storeImageGenEnabled(enabled: boolean): Promise<OperationResult<void>>
-  storeShowContextSelect(enabled: boolean): Promise<OperationResult<void>>
+  storeSetting: QoderStoreSetting
   getCatalogEditor?(region: QoderRegion, models: readonly QoderCatalogModel[]): QoderModelCatalogEditor
   refreshCatalog?(region: QoderRegion): Promise<QoderRpcResult<readonly QoderCatalogModel[]>>
   editCatalog?(region: QoderRegion, edit: QoderCatalogEdit): Promise<QoderRpcResult<readonly QoderCatalogModel[]>>
@@ -40,19 +42,13 @@ export interface QoderCredentialOperations {
   subscribe(listener: () => void): () => void
 }
 
-export interface QoderModelSettingsSection {
-  region?: QoderRegion
-  modelsByRegion?: Partial<Record<QoderRegion, QoderCatalogModel[]>>
-  webSearchMode?: QoderWebSearchMode
-  imageSearchEnabled?: boolean
-  imageGenEnabled?: boolean
-  showModelRates?: boolean
-  showContextSelect?: boolean
+export type QoderModelSettingsSection = QoderClientSettings & {
+  modelsByRegion?: QoderModelsByRegion
 }
 
 export function regionOf(value: unknown): QoderRegion {
-  if (typeof value !== 'object' || value === null) return 'global'
-  return (value as { region?: unknown }).region === 'china' ? 'china' : 'global'
+  if (typeof value !== 'object' || value === null) return QODER_SETTING_DEFAULTS.region
+  return (value as { region?: unknown }).region === 'china' ? 'china' : QODER_SETTING_DEFAULTS.region
 }
 
 export function modelsOf(section: QoderModelSettingsSection | undefined, region: QoderRegion): QoderCatalogModel[] {
