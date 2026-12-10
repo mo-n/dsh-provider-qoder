@@ -2,7 +2,8 @@
 
 import { machineIdentityParams, normalizeMachineIdentity, resolveQoderMachineIdentity, type QoderCredentials, type QoderMachineIdentityResolvers } from './wire/credentials.ts'
 import type { QoderMachineIdentity } from './umid-cache.ts'
-import { getQoderExchangeUrl, getQoderUserInfoUrl, resolveQoderEndpoints, type QoderRegion } from './endpoints.ts'
+import type { QoderEndpointRoute } from './endpoint-discovery.ts'
+import { getQoderExchangeUrl, getQoderOrganizationTagsUrl, getQoderUserInfoUrl, type QoderRegion } from './endpoints.ts'
 import { QoderLlmError } from '../errors.ts'
 import type { QoderLogger } from './logging.ts'
 import { getMachineId, qoderMachineIdPaths } from './machine-id.ts'
@@ -71,6 +72,7 @@ export interface QoderAuthServiceOptions extends QoderMachineIdentityResolvers {
   resolveMachineId?: () => string | Promise<string>
   region?: QoderRegion
   logger?: QoderLogger
+  resolveOpenApiRoute?: () => QoderEndpointRoute | undefined
 }
 
 function abortedError(): QoderLlmError {
@@ -104,6 +106,7 @@ export class QoderAuthManager {
   private readonly resolveMachineIdentity: () => Promise<Partial<QoderMachineIdentity>>
   private readonly region: QoderRegion
   private readonly logger?: QoderLogger
+  private readonly resolveOpenApiRoute?: () => QoderEndpointRoute | undefined
 
   constructor(options: QoderAuthServiceOptions = {}) {
     this.fetchImpl = options.fetch ?? globalThis.fetch
@@ -113,6 +116,7 @@ export class QoderAuthManager {
     this.resolveMachineId = options.resolveMachineId ?? (() => getMachineId(qoderMachineIdPaths(this.region)))
     this.resolveMachineIdentity = () => resolveQoderMachineIdentity(options)
     this.logger = options.logger
+    this.resolveOpenApiRoute = options.resolveOpenApiRoute
   }
 
   clear(pat?: string): void {
@@ -223,10 +227,12 @@ export class QoderAuthManager {
     )
     const machineID = resolvedMachineID.trim()
     if (signal.aborted) throw abortedError()
+    const route = this.resolveOpenApiRoute?.()
     const data = await openApiJsonRequest<QoderTokenExchange>(
       this.fetchImpl,
       {
-        url: getQoderExchangeUrl(this.region),
+        url: getQoderExchangeUrl(this.region, route?.endpoint?.origin),
+        endpointRoute: route,
         body: {
           personal_token: pat,
           ...machineID && machineID !== 'unknown' ? { machine_id: machineID } : {},
@@ -291,7 +297,8 @@ export class QoderAuthManager {
     signal: AbortSignal,
     machineIdentity: Partial<QoderMachineIdentity>,
   ): Promise<Omit<QoderCredentials, 'authToken' | 'machineID'>> {
-    const userInfoUrl = new URL(getQoderUserInfoUrl(this.region))
+    const route = this.resolveOpenApiRoute?.()
+    const userInfoUrl = new URL(getQoderUserInfoUrl(this.region, route?.endpoint?.origin))
     for (const [key, value] of Object.entries(machineIdentityParams(machineIdentity))) {
       userInfoUrl.searchParams.set(key, value)
     }
@@ -310,6 +317,7 @@ export class QoderAuthManager {
       data_policy_agreed?: boolean
     }>(this.fetchImpl, {
       url: userInfoUrl.toString(),
+      endpointRoute: route,
       token: jobToken,
       signal,
       timeoutMs: this.timeoutMs,
@@ -345,14 +353,18 @@ export class QoderAuthManager {
     const timeout = AbortSignal.timeout(this.organizationTagsTimeoutMs)
     const lookupSignal = AbortSignal.any([signal, timeout])
     try {
-      const { tags } = await retryMetadataRead(lookupSignal, () => openApiJsonRequest<{ tags?: unknown }>(this.fetchImpl, {
-        url: `${resolveQoderEndpoints(this.region).openApiUrl}/api/v1/organizations/${encodeURIComponent(organizationId)}/tags`,
-        token: jobToken,
-        signal: lookupSignal,
-        timeoutMs: this.organizationTagsTimeoutMs,
-        logger: this.logger,
-        operation: 'OrganizationTags',
-      }))
+      const { tags } = await retryMetadataRead(lookupSignal, () => {
+        const route = this.resolveOpenApiRoute?.()
+        return openApiJsonRequest<{ tags?: unknown }>(this.fetchImpl, {
+          url: getQoderOrganizationTagsUrl(this.region, organizationId, route?.endpoint?.origin),
+          endpointRoute: route,
+          token: jobToken,
+          signal: lookupSignal,
+          timeoutMs: this.organizationTagsTimeoutMs,
+          logger: this.logger,
+          operation: 'OrganizationTags',
+        })
+      })
       return Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : []
     } catch (error) {
       if (signal.aborted) throw error

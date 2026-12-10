@@ -10,6 +10,8 @@ import { DefaultQoderTransport, defaultStreamIdleTimeoutMs } from './default-tra
 import { defaultResponseHeaderTimeoutMs } from './request.ts'
 import type { QoderQueueOwner, QoderQueueUpdate } from '../queue.ts'
 import type { QoderHostRun } from '../turn.ts'
+import type { QoderDiscoveredEndpoint } from './endpoint-discovery.ts'
+import type { QoderFallbackIpFetch } from './fallback-ip-fetch.ts'
 import type { QoderMachineIdentityResolvers } from './wire/credentials.ts'
 import type { QoderLogger } from './logging.ts'
 import type { QoderAuthorizationTransport, QoderCredentialLease } from '../authorization.ts'
@@ -20,10 +22,12 @@ export { defaultResponseHeaderTimeoutMs, defaultStreamIdleTimeoutMs }
 export { defaultRequestCompression, defaultRequestCompressionMinChars, defaultRequestCompressionLevel } from './request-compression.ts'
 export { readQoderUmidCache, type QoderMachineIdentity } from './umid-cache.ts'
 export type QoderModelTransport = 'http' | 'legacy'
+export type QoderRunInferenceEndpointPins = WeakMap<QoderHostRun, QoderDiscoveredEndpoint | null>
 
 export interface QoderTransport {
   /** Optional on third-party test transports; always present on the default transport. */
   authorization?: QoderAuthorizationTransport
+  warmupEndpoints?(): Promise<void>
   stream(options: GenerateOptions, model?: QoderCatalogModel): AsyncIterable<StreamChunk>
   discoverModels(signal?: AbortSignal): Promise<readonly QoderCatalogModel[]>
   readAccount(options?: { force?: boolean; signal?: AbortSignal }): Promise<QoderAccountInfo>
@@ -44,10 +48,17 @@ export interface QoderTransportOptions extends QoderMachineIdentityResolvers {
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
   modelTransport?: QoderModelTransport
+  /** Enable public endpoint topology discovery (Global & China). */
+  endpointDiscovery?: boolean
+  /** Legacy validation alias retained for compatibility. */
+  enableGlobalLegacyEndpointDiscovery?: boolean
+  /** Shared run-scoped inference endpoint pin table preserved across non-routing transport swaps. */
+  runInferenceEndpoints?: QoderRunInferenceEndpointPins
   resolvePat: () => Promise<string>
   /** Resolve an instance-managed browser authorization; undefined retains legacy PAT behavior. */
   resolveCredential?: (signal?: AbortSignal) => Promise<QoderCredentialLease | undefined>
   fetch?: typeof fetch
+  fetchViaFallbackIp?: QoderFallbackIpFetch
   logger?: QoderLogger
   streamIdleTimeoutMs?: number
   responseHeaderTimeoutMs?: number

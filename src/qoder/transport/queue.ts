@@ -4,6 +4,7 @@ import { attributionHeaders } from '@deepseek-ai/dsh-llm'
 import { QoderLlmError } from '../errors.ts'
 import { defaultModelQueueMaxWaitMs, type QoderQueueStatus, type QoderQueueUpdate, type QoderQueueLease } from '../queue.ts'
 import type { QoderRegion } from '../region.ts'
+import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { getQoderQueueFinishUrl, getQoderQueueStatusUrl } from './endpoints.ts'
 import type { QoderLogger } from './logging.ts'
 import { buildAuthHeaders, type CosyCredentials } from './wire/cosy.ts'
@@ -111,6 +112,7 @@ export interface ModelQueueOptions {
   modelName?: string
   signal?: AbortSignal
   maxWaitMs?: number
+  inferenceRoute?: QoderEndpointRoute
   credentials: (refresh: boolean, signal: AbortSignal) => Promise<CosyCredentials>
   onUpdate?: (update: QoderQueueUpdate) => void
   logger?: QoderLogger
@@ -318,30 +320,45 @@ export class ModelQueue {
   }
 
   private async poll(status: QoderQueueStatus, requestId: string, remainingMs: number): Promise<QoderQueueStatus> {
+    const route = this.options.inferenceRoute
+    const endpoint = route?.endpoint
     const url = getQoderQueueStatusUrl(this.options.region, {
       requestSetId: this.options.requestSetId,
       modelKey: status.modelKey ?? this.options.model,
       queueType: status.queueType,
-    })
+    }, endpoint?.origin)
     return bounded(remainingMs, this.options.signal, async signal => {
       for (let attempt = 0; attempt < 2; attempt++) {
         const credentials = await this.options.credentials(attempt > 0, signal)
         checkAbort(signal)
-        const outcome = await bounded(Math.min(30_000, remainingMs), signal, async httpSignal => {
-          const response = await this.options.fetch(url, {
-            method: 'GET',
-            headers: {
+        let dispatched = false
+        let gotHttpStatus = false
+        let outcome: { status: number; ok: boolean; body: string }
+        try {
+          outcome = await bounded(Math.min(30_000, remainingMs), signal, async httpSignal => {
+            const headers = {
               ...attributionHeaders(),
               ...buildAuthHeaders(null, url, credentials),
+              ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
               Accept: 'application/json',
               'Accept-Encoding': 'identity',
               'X-Request-Id': requestId,
               'X-Session-ID': this.options.sessionId,
-            },
-            signal: httpSignal,
+            }
+            dispatched = true
+            const response = await this.options.fetch(url, {
+              method: 'GET',
+              headers,
+              signal: httpSignal,
+              ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
+            })
+            gotHttpStatus = true
+            return { status: response.status, ok: response.ok, body: await readBody(response, httpSignal) }
           })
-          return { status: response.status, ok: response.ok, body: await readBody(response, httpSignal) }
-        })
+        } catch (error) {
+          if (dispatched && !gotHttpStatus && !this.options.signal?.aborted) route?.onNetworkFailure?.()
+          throw error
+        }
         if ((outcome.status === 401 || outcome.status === 403) && attempt === 0) continue
         if (outcome.status === 404) throw queueFailure('Qoder queue endpoint is unavailable.', 'QODER_QUEUE_UNAVAILABLE')
         if (!outcome.ok) throw queueFailure(`Qoder queue status returned HTTP ${outcome.status}.`)
@@ -367,33 +384,43 @@ export class ModelQueue {
   }
 
   private async release(model: string, elapsedMs: number): Promise<void> {
+    const route = this.options.inferenceRoute
+    const endpoint = route?.endpoint
+    let dispatched = false
+    let gotHttpStatus = false
     try {
       await bounded(3000, undefined, async signal => {
         const credentials = await this.options.credentials(false, signal)
         checkAbort(signal)
-        const url = getQoderQueueFinishUrl(this.options.region)
+        const url = getQoderQueueFinishUrl(this.options.region, endpoint?.origin)
         const body = JSON.stringify({ payload: JSON.stringify({
           model_key: model,
           request_set_id: this.options.requestSetId,
           user_id: credentials.userID,
           time_consumed: Math.max(0, Math.round(elapsedMs)),
         }), encodeVersion: '1' })
+        const headers = {
+          ...attributionHeaders(),
+          ...buildAuthHeaders(body, url, credentials),
+          ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Request-Id': randomUUID(),
+        }
+        dispatched = true
         const response = await this.options.fetch(url, {
           method: 'POST',
-          headers: {
-            ...attributionHeaders(),
-            ...buildAuthHeaders(body, url, credentials),
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            'X-Request-Id': randomUUID(),
-          },
+          headers,
           body,
           signal,
+          ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
         })
+        gotHttpStatus = true
         await readBody(response, signal)
         if (!response.ok) throw queueFailure('Qoder lease release failed.')
       })
     } catch {
+      if (dispatched && !gotHttpStatus) route?.onNetworkFailure?.()
       this.options.logger?.warn?.('[Qoder Queue] Finish failed; server TTL will release the lease')
     }
   }

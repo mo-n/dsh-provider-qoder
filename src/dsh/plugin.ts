@@ -24,6 +24,7 @@ import { redactLogValue } from '../qoder/transport/logging.ts'
 import {
   createQoderTransport,
   readQoderUmidCache,
+  type QoderRunInferenceEndpointPins,
   type QoderTransport,
   type QoderTransportOptions,
 } from '../qoder/transport/index.ts'
@@ -74,11 +75,16 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
   }
 
   let current = (): QoderConfig => baseConfig
-  const createTransport = (value: QoderRuntimeConfig, resolvePat?: () => Promise<string>): QoderTransport => createQoderTransport({
+  const createTransport = (
+    value: QoderRuntimeConfig,
+    overrides?: { resolvePat?: () => Promise<string>; runInferenceEndpoints?: QoderRunInferenceEndpointPins },
+  ): QoderTransport => createQoderTransport({
     ...value,
+    enableGlobalLegacyEndpointDiscovery: true,
+    runInferenceEndpoints: overrides?.runInferenceEndpoints,
     resolveMachineIdentity: () => readQoderUmidCache(value.region),
-    resolvePat: resolvePat ?? (() => resolveManagedQoderPat(ctx.credentials)),
-    resolveCredential: resolvePat ? undefined : signal => authorization.lease(value.region, signal),
+    resolvePat: overrides?.resolvePat ?? (() => resolveManagedQoderPat(ctx.credentials)),
+    resolveCredential: overrides?.resolvePat ? undefined : signal => authorization.lease(value.region, signal),
     logger,
     attachments: ctx.attachments,
     onQueueUpdate: queueStatus.update,
@@ -93,7 +99,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     const transport = transportConfig(value)
     return { ...transport, models: modelsFor(value, transport.region), webSearchMode: value.webSearchMode ?? 'auto' }
   }
-  const runtime = new QoderTransportRuntime(current(), createTransport)
+  const runtime = new QoderTransportRuntime(current(), (value, runtimeContext) => createTransport(value, runtimeContext))
   const imageTools = bindQoderImageTools(ctx, {
     logger,
     resolveTransport: () => runtime.transport,
@@ -101,21 +107,29 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     getImageGenEnabled: () => current().imageGenEnabled ?? true,
     captureHostRun: sessionId => leases.capture(sessionId)?.run,
   })
-  const authorizationTransports = new Map<QoderRegion, NonNullable<QoderTransport['authorization']>>()
+  const authorizationTransports = new Map<
+    QoderRegion,
+    { discovery: boolean; transport: NonNullable<QoderTransport['authorization']> }
+  >()
   authorization = new QoderBrowserAuthorizationManager({
     credentials: ctx.credentials,
     region: initialRegion,
     transport: region => {
-      let transport = authorizationTransports.get(region)
-      if (!transport) {
-        transport = createQoderTransport({
+      const discovery = current().endpointDiscovery ?? true
+      let cached = authorizationTransports.get(region)
+      if (!cached || cached.discovery !== discovery) {
+        const created = createQoderTransport({
           region,
+          endpointDiscovery: discovery,
+          logger,
           resolvePat: () => Promise.resolve(''),
           resolveMachineIdentity: () => readQoderUmidCache(region),
-        }).authorization!
-        authorizationTransports.set(region, transport)
+        })
+        if (discovery) void created.warmupEndpoints?.()
+        cached = { discovery, transport: created.authorization! }
+        authorizationTransports.set(region, cached)
       }
-      return transport
+      return cached.transport
     },
     changed: () => {
       void catalog.refresh()
@@ -161,7 +175,13 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
   })
   const refreshAdapter = (reason: 'settings-binding' | 'settings-changed'): void => {
     const next = resolveConfig()
-    if (runtime.update(next)) authorization.activateRegion(runtime.config.region)
+    if (runtime.update(next)) {
+      const discovery = next.endpointDiscovery ?? true
+      for (const [region, cached] of authorizationTransports) {
+        if (cached.discovery !== discovery) authorizationTransports.delete(region)
+      }
+      authorization.activateRegion(runtime.config.region)
+    }
     catalog.hostChanged(reason, () => {
       adapter.replaceModels(next.models)
       registration.replace([providerQoder])
@@ -215,7 +235,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
       const view = await authorization.describe(snapshot.region)
       const managedPat = await resolveManagedQoderPat(ctx.credentials)
       if (view.method !== 'pat' || normalizedPat !== managedPat.trim() || transport !== runtime.transport) {
-        return createTransport(transportConfig(snapshot), () => Promise.resolve(normalizedPat)).discoverModels(signal)
+        return createTransport(transportConfig(snapshot), { resolvePat: () => Promise.resolve(normalizedPat) }).discoverModels(signal)
       }
     }
     return catalog.discover(signal, transport)

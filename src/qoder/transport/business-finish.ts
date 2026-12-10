@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { attributionHeaders } from '@deepseek-ai/dsh-llm'
 import type { QoderHostRun, QoderRunEnd } from '../turn.ts'
 import type { QoderRegion } from '../region.ts'
+import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { getQoderBusinessFinishUrl } from './endpoints.ts'
 import { getMachineId, qoderMachineIdPaths } from './machine-id.ts'
 import type { QoderLogger } from './logging.ts'
@@ -22,6 +23,7 @@ export interface QoderBusinessFinishDependencies {
   region: QoderRegion
   fetch: typeof fetch
   logger?: QoderLogger
+  inferenceRoute?: QoderEndpointRoute
   /** Resolve only the credential lease captured by the dispatched request. */
   resolveCredentials(signal: AbortSignal, rejectedToken?: string): Promise<QoderCredentials>
 }
@@ -137,6 +139,8 @@ async function reportQoderBusinessFinish(request: QoderBusinessRequest, end: Qod
   const interrupted = new Promise<never>((_resolve, reject) => { interrupt = () => reject(new Error('deadline')) })
   const timer = setTimeout(() => { controller.abort(); interrupt() }, 10_000)
   let status: number | undefined
+  let dispatched = false
+  let gotHttpStatus = false
   let reason = 'transport'
   const operation = async (): Promise<void> => {
     const identity = request.credentials
@@ -157,8 +161,9 @@ async function reportQoderBusinessFinish(request: QoderBusinessRequest, end: Qod
         },
       },
     }
+    const endpoint = deps.inferenceRoute?.endpoint
     const body = qoderEncodeBody(JSON.stringify({ payload: JSON.stringify(event), encodeVersion: '1' }))
-    const url = getQoderBusinessFinishUrl(deps.region)
+    const url = getQoderBusinessFinishUrl(deps.region, endpoint?.origin)
     let credentials = await deps.resolveCredentials(controller.signal)
     for (let attempt = 0; attempt < 2; attempt++) {
       controller.signal.throwIfAborted()
@@ -166,14 +171,20 @@ async function reportQoderBusinessFinish(request: QoderBusinessRequest, end: Qod
         reason = 'identity'
         throw new Error('identity')
       }
+      const headers = {
+        ...attributionHeaders(), ...buildAuthHeaders(body, url, { ...credentials, machineID: mid }),
+        ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+        'Content-Type': 'application/json', Accept: 'application/json',
+        'X-Request-Id': rid, 'X-Session-ID': request.sessionId,
+      }
+      dispatched = true
+      gotHttpStatus = false
       const response = await deps.fetch(url, {
         method: 'POST', body, signal: controller.signal,
-        headers: {
-          ...attributionHeaders(), ...buildAuthHeaders(body, url, { ...credentials, machineID: mid }),
-          'Content-Type': 'application/json', Accept: 'application/json',
-          'X-Request-Id': rid, 'X-Session-ID': request.sessionId,
-        },
+        ...endpoint !== undefined || deps.inferenceRoute?.rejectRedirects ? { redirect: 'error' } : {},
+        headers,
       })
+      gotHttpStatus = true
       status = response.status
       const expired = status === 403 && attempt === 0
         ? await expiredBusinessCredentials(response, controller.signal) : false
@@ -190,6 +201,9 @@ async function reportQoderBusinessFinish(request: QoderBusinessRequest, end: Qod
   try {
     await Promise.race([operation(), interrupted])
   } catch {
+    if (dispatched && !gotHttpStatus && reason !== 'identity') {
+      deps.inferenceRoute?.onNetworkFailure?.()
+    }
     deps.logger?.warn?.('[Qoder Business] Finish failed', {
       region: deps.region, reason: controller.signal.aborted ? 'timeout' : reason,
       ...status === undefined ? {} : { status },

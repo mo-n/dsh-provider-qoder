@@ -2,9 +2,11 @@
 
 import { createHash } from 'node:crypto'
 import { QoderLlmError, qoderHttpError, qoderRequestId } from '../errors.ts'
+import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { logParsedResponse, redactLogPayload, redactLogUrl, type QoderLogger } from './logging.ts'
 import { qoderMachineOs } from './wire/cosy.ts'
 import { defaultUserAgent, qoderClientType, qoderIdeVersion } from './wire/client-identity.ts'
+import { qoderDecodeBody } from './wire/encoding.ts'
 
 export const defaultMetadataTimeoutMs = 15_000
 export const defaultResponseHeaderTimeoutMs = 60_000
@@ -216,6 +218,8 @@ export class SingleFlight<T> {
       }
       const onAbort = (): void => finish(() => reject(abortedError()))
       signal?.addEventListener('abort', onAbort, { once: true })
+      // Starting the shared operation can synchronously cancel this waiter.
+      if (signal?.aborted) onAbort()
       flight.promise.then(
         value => finish(() => resolve(value)),
         error => finish(() => reject(error)),
@@ -230,12 +234,21 @@ export interface OpenApiJsonRequestOptions {
   token?: string
   body?: unknown
   headers?: Record<string, string>
+  endpointRoute?: QoderEndpointRoute
   signal?: AbortSignal
   timeoutMs?: number
   logger?: QoderLogger
   operation: string
   logCategory?: string
   userAgent?: string
+}
+
+function parseJsonOrQoderBody(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return JSON.parse(qoderDecodeBody(text))
+  }
 }
 
 export async function openApiJsonRequest<T>(
@@ -249,6 +262,9 @@ export async function openApiJsonRequest<T>(
     ? timeoutSignal
     : AbortSignal.any([options.signal, timeoutSignal])
   const startedAt = performance.now()
+  const endpoint = options.endpointRoute?.endpoint
+  let dispatched = false
+  let gotHttpStatus = false
 
   options.logger?.debug?.(`[Qoder ${options.operation}] Requesting`, { url: redactLogUrl(options.url), method })
 
@@ -259,6 +275,7 @@ export async function openApiJsonRequest<T>(
       'cosy-version': qoderIdeVersion,
       'cosy-machineos': qoderMachineOs(),
       'cosy-clienttype': qoderClientType,
+      ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
       ...options.headers,
     }
     if (options.token) {
@@ -270,12 +287,15 @@ export async function openApiJsonRequest<T>(
       bodyText = typeof options.body === 'string' ? options.body : JSON.stringify(options.body)
     }
 
+    dispatched = true
     const response = await fetchImpl(options.url, {
       method,
       headers,
       body: bodyText,
       signal: requestSignal,
+      ...endpoint !== undefined || options.endpointRoute?.rejectRedirects ? { redirect: 'error' } : {},
     })
+    gotHttpStatus = true
 
     options.logger?.debug?.(`[Qoder ${options.operation}] Request completed`, {
       status: response.status,
@@ -300,7 +320,7 @@ export async function openApiJsonRequest<T>(
 
     let data: unknown
     try {
-      data = JSON.parse(text)
+      data = parseJsonOrQoderBody(text)
     } catch {
       options.logger?.error?.(`[Qoder ${options.operation}] Invalid JSON response`, redactLogPayload(text))
       throw new QoderLlmError(`Failed to parse Qoder ${options.operation} JSON response`, 'MALFORMED_RESPONSE')
@@ -312,6 +332,9 @@ export async function openApiJsonRequest<T>(
 
     return data as T
   } catch (error: unknown) {
+    if (dispatched && !gotHttpStatus && !options.signal?.aborted) {
+      options.endpointRoute?.onNetworkFailure?.()
+    }
     if (error instanceof QoderLlmError) throw error
     if (options.signal?.aborted) {
       throw new QoderLlmError(`Qoder ${options.operation} request was aborted.`, 'ABORTED')

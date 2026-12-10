@@ -31,27 +31,45 @@ export function resolveQoderEndpoints(region: QoderRegion = 'global'): QoderRegi
   return qoderRegionEndpoints[region] ?? qoderRegionEndpoints.global
 }
 
-export function getQoderChatUrl(region: QoderRegion = 'global'): string {
-  const { baseUrl } = resolveQoderEndpoints(region)
-  return `${baseUrl}algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1`
+function originRoot(fallback: string, origin?: string): string {
+  return (origin ?? fallback).replace(/\/+$/u, '')
 }
 
-export function getQoderQueueStatusUrl(region: QoderRegion, params: {
-  requestSetId: string
-  modelKey: string
-  queueType?: string
-}): string {
+export function getQoderChatUrl(region: QoderRegion = 'global', origin?: string): string {
+  const { baseUrl } = resolveQoderEndpoints(region)
+  return new URL('/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1',
+    origin ?? baseUrl).href
+}
+
+export function getQoderPublicEndpointsUrl(region: QoderRegion = 'global'): string {
+  const { centerUrl } = resolveQoderEndpoints(region)
+  return new URL('/jarv/api/v1/endpoints/public/encoded', centerUrl).href
+}
+
+export function getQoderInferencePingUrl(origin: string): string {
+  return new URL('/algo/api/v1/ping', origin).href
+}
+
+export function getQoderQueueStatusUrl(
+  region: QoderRegion,
+  params: {
+    requestSetId: string
+    modelKey: string
+    queueType?: string
+  },
+  origin?: string,
+): string {
   const query = new URLSearchParams({ requestSetId: params.requestSetId, modelKey: params.modelKey })
   if (params.queueType) query.set('queueType', params.queueType)
-  return `${resolveQoderEndpoints(region).baseUrl}algo/api/v2/service/ask/queue/status?${query}`
+  return `${originRoot(resolveQoderEndpoints(region).baseUrl, origin)}/algo/api/v2/service/ask/queue/status?${query}`
 }
 
-export function getQoderQueueFinishUrl(region: QoderRegion): string {
-  return `${resolveQoderEndpoints(region).baseUrl}algo/api/v2/service/ask/finish?Encode=1`
+export function getQoderQueueFinishUrl(region: QoderRegion, origin?: string): string {
+  return `${originRoot(resolveQoderEndpoints(region).baseUrl, origin)}/algo/api/v2/service/ask/finish?Encode=1`
 }
 
-export function getQoderBusinessFinishUrl(region: QoderRegion): string {
-  return `${resolveQoderEndpoints(region).baseUrl}algo/api/v2/service/business/finish?Encode=1`
+export function getQoderBusinessFinishUrl(region: QoderRegion, origin?: string): string {
+  return `${originRoot(resolveQoderEndpoints(region).baseUrl, origin)}/algo/api/v2/service/business/finish?Encode=1`
 }
 
 /**  model-server HTTP endpoint. */
@@ -62,53 +80,76 @@ export function getQoderModelServerUrl(region: QoderRegion = 'global'): string {
 
 export function getQoderModelListUrl(
   region: QoderRegion = 'global',
-  options?: { outerProviders?: readonly string[] },
+  options?: { outerProviders?: readonly string[]; origin?: string },
 ): string {
   const { baseUrl } = resolveQoderEndpoints(region)
   const providers = (options?.outerProviders ?? [])
     .map(provider => provider.trim())
     .filter(provider => provider.length > 0)
-  const base = `${baseUrl}algo/api/v2/model/list?Encode=1`
+  const base = `${originRoot(baseUrl, options?.origin)}/algo/api/v2/model/list?Encode=1`
   return providers.length > 0 ? `${base}&outerProviders=${encodeURIComponent(providers.join(','))}` : base
 }
 
-export function getQoderImageUploadUrl(region: QoderRegion = 'global', requestId?: string): string {
+export function getQoderImageUploadUrl(region: QoderRegion = 'global', requestId?: string, origin?: string): string {
   const { centerUrl } = resolveQoderEndpoints(region)
   // qodercli's WASM prepareRequest adds /algo to the HTTP URL, but not the signature path.
-  const base = `${centerUrl.replace(/\/+$/u, '')}/algo${qoderImageUploadPath}`
+  const base = `${originRoot(centerUrl, origin)}/algo${qoderImageUploadPath}`
   return requestId === undefined ? base : `${base}?request_id=${encodeURIComponent(requestId)}`
 }
 
-export function getQoderExchangeUrl(region: QoderRegion = 'global'): string {
-  const { openApiUrl } = resolveQoderEndpoints(region)
-  return `${openApiUrl}/api/v1/jobToken/exchange`
+export function getQoderImageToolUrl(
+  region: QoderRegion,
+  kind: 'imageSearch' | 'generateImage',
+  origin?: string,
+): string {
+  return `${originRoot(resolveQoderEndpoints(region).baseUrl, origin)}/algo/api/v2/service/pro/${kind}?Encode=1`
 }
 
-export function getQoderUserInfoUrl(region: QoderRegion = 'global'): string {
+export function getQoderExchangeUrl(region: QoderRegion = 'global', origin?: string): string {
   const { openApiUrl } = resolveQoderEndpoints(region)
-  return `${openApiUrl}/api/v1/userinfo`
+  return `${originRoot(openApiUrl, origin)}/api/v1/jobToken/exchange`
 }
 
-export function getQoderUsageUrl(region: QoderRegion = 'global'): string {
+export function getQoderUserInfoUrl(region: QoderRegion = 'global', origin?: string): string {
   const { openApiUrl } = resolveQoderEndpoints(region)
-  return `${openApiUrl}/api/v2/quota/usage`
+  return `${originRoot(openApiUrl, origin)}/api/v1/userinfo`
 }
 
-export function getQoderUserPlanUrl(region: QoderRegion = 'global'): string {
+export function getQoderOrganizationTagsUrl(region: QoderRegion, organizationId: string, origin?: string): string {
   const { openApiUrl } = resolveQoderEndpoints(region)
-  return `${openApiUrl}/api/v2/user/plan`
+  return `${originRoot(openApiUrl, origin)}/api/v1/organizations/${encodeURIComponent(organizationId)}/tags`
 }
 
-export function getQoderUserStatusUrl(region: QoderRegion = 'global'): string {
+export function getQoderDevicePollUrl(region: QoderRegion = 'global', origin?: string): string {
   const { openApiUrl } = resolveQoderEndpoints(region)
-  return `${openApiUrl}/api/v3/user/status`
+  return `${originRoot(openApiUrl, origin)}/api/v1/deviceToken/poll`
+}
+
+export function getQoderDeviceRefreshUrl(region: QoderRegion = 'global', origin?: string): string {
+  const { openApiUrl } = resolveQoderEndpoints(region)
+  return `${originRoot(openApiUrl, origin)}/api/v1/deviceToken/refresh`
+}
+
+export function getQoderUsageUrl(region: QoderRegion = 'global', origin?: string): string {
+  const { openApiUrl } = resolveQoderEndpoints(region)
+  return `${originRoot(openApiUrl, origin)}/api/v2/quota/usage`
+}
+
+export function getQoderUserPlanUrl(region: QoderRegion = 'global', origin?: string): string {
+  const { openApiUrl } = resolveQoderEndpoints(region)
+  return `${originRoot(openApiUrl, origin)}/api/v2/user/plan`
+}
+
+export function getQoderUserStatusUrl(region: QoderRegion = 'global', origin?: string): string {
+  const { openApiUrl } = resolveQoderEndpoints(region)
+  return `${originRoot(openApiUrl, origin)}/api/v3/user/status`
 }
 
 /** Path of the center web search route. */
 export const qoderWebSearchPath = '/api/v1/webSearch/oneSearch'
 
-export function getQoderWebSearchUrl(region: QoderRegion = 'global'): string {
+export function getQoderWebSearchUrl(region: QoderRegion = 'global', origin?: string): string {
   const { centerUrl } = resolveQoderEndpoints(region)
-  return `${centerUrl.replace(/\/+$/u, '')}/algo${qoderWebSearchPath}?Encode=1`
+  return `${originRoot(centerUrl, origin)}/algo${qoderWebSearchPath}?Encode=1`
 }
 

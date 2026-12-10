@@ -252,9 +252,8 @@ export function validateMessageShapes(messages: readonly QoderMessage[], attachm
         if (message.role !== 'assistant') {
           throw unsupported('Qoder tool-call content is valid only in assistant messages.')
         }
-        if (asCallId(block.id) === undefined || typeof block.name !== 'string' || block.name.trim().length === 0
-          || typeof block.arguments !== 'string') {
-          throw unsupported('Qoder tool-call content requires a non-empty string id and name, and string arguments.')
+        if (asCallId(block.id) === undefined || typeof block.arguments !== 'string') {
+          throw unsupported('Qoder tool-call content requires a non-empty string id and string arguments.')
         }
       }
       if (message.role === 'tool' && block.type !== 'text' && block.type !== 'image') {
@@ -444,10 +443,11 @@ export async function validateAndTranslateMessages(
         continue
       }
       if (block.type === 'tool-call') {
+        const name = typeof block.name === 'string' && block.name.trim().length > 0 ? block.name : 'tool_name_missing'
         toolCalls.push({
           id: String(block.id),
           type: 'function',
-          function: { name: block.name, arguments: sanitizeToolCallArguments(block.arguments) },
+          function: { name, arguments: sanitizeToolCallArguments(block.arguments) },
         })
         continue
       }
