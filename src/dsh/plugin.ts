@@ -29,6 +29,7 @@ import {
   type QoderTransportOptions,
 } from '../qoder/transport/index.ts'
 import { modelsFor, readConfig, type Config as QoderConfig, type LiveConfig } from './config.ts'
+import { QODER_SETTING_DEFAULTS } from './settings-contract.ts'
 import { bindQoderSettings, qoderSettingsNamespace } from './settings.ts'
 import { createQoderRpcHandler } from './rpc-handler.ts'
 import { registerQoderRpc } from './rpc.ts'
@@ -65,13 +66,13 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
   const config = readConfig(input)
   const settingsNamespace = qoderSettingsNamespace(ctx)
   const logger = (ctx as Context & { logger?: QoderLogger }).logger
-  const initialRegion = config.region ?? 'global'
+  const initialRegion = config.region ?? QODER_SETTING_DEFAULTS.region
   const baseConfig: QoderConfig = {
     ...transportConfig(config),
     modelsByRegion: { ...config.modelsByRegion },
-    webSearchMode: config.webSearchMode ?? 'auto',
-    imageSearchEnabled: config.imageSearchEnabled ?? true,
-    imageGenEnabled: config.imageGenEnabled ?? true,
+    webSearchMode: config.webSearchMode ?? QODER_SETTING_DEFAULTS.webSearchMode,
+    imageSearchEnabled: config.imageSearchEnabled ?? QODER_SETTING_DEFAULTS.imageSearchEnabled,
+    imageGenEnabled: config.imageGenEnabled ?? QODER_SETTING_DEFAULTS.imageGenEnabled,
   }
 
   let current = (): QoderConfig => baseConfig
@@ -97,14 +98,14 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
   const resolveConfig = () => {
     const value = current()
     const transport = transportConfig(value)
-    return { ...transport, models: modelsFor(value, transport.region), webSearchMode: value.webSearchMode ?? 'auto' }
+    return { ...transport, models: modelsFor(value, transport.region), webSearchMode: value.webSearchMode ?? QODER_SETTING_DEFAULTS.webSearchMode }
   }
   const runtime = new QoderTransportRuntime(current(), (value, runtimeContext) => createTransport(value, runtimeContext))
   const imageTools = bindQoderImageTools(ctx, {
     logger,
     resolveTransport: () => runtime.transport,
-    getImageSearchEnabled: () => current().imageSearchEnabled ?? true,
-    getImageGenEnabled: () => current().imageGenEnabled ?? true,
+    getImageSearchEnabled: () => current().imageSearchEnabled ?? QODER_SETTING_DEFAULTS.imageSearchEnabled,
+    getImageGenEnabled: () => current().imageGenEnabled ?? QODER_SETTING_DEFAULTS.imageGenEnabled,
     captureHostRun: sessionId => leases.capture(sessionId)?.run,
   })
   const authorizationTransports = new Map<
@@ -254,7 +255,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
   })
 
   const handler = createQoderRpcHandler({
-    region: () => resolveConfig().region,
+    region: () => current().region ?? QODER_SETTING_DEFAULTS.region,
     resolveTransport: () => runtime.transport,
     discoverModels,
     catalog,
@@ -287,6 +288,6 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
 
   bindQoderSearch(ctx, {
     resolveTransport: () => runtime.transport,
-    getWebSearchMode: () => resolveConfig().webSearchMode ?? 'auto',
+    getWebSearchMode: () => current().webSearchMode ?? QODER_SETTING_DEFAULTS.webSearchMode,
   })
 }

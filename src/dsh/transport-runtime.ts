@@ -1,11 +1,12 @@
 /** Own the active region-bound transport and the configuration that created it. */
 import type { Config } from './config.ts'
+import { QODER_SETTING_DEFAULTS } from './settings-contract.ts'
 import { defaultModelQueueMaxWaitMs } from '../qoder/queue.ts'
 import { defaultRequestCompression, defaultRequestCompressionMinChars, defaultRequestCompressionLevel, defaultResponseHeaderTimeoutMs, defaultStreamIdleTimeoutMs, type QoderRunInferenceEndpointPins, type QoderTransport } from '../qoder/transport/index.ts'
 
 export function transportConfig(value: Config) {
   return {
-    region: value.region ?? 'global',
+    region: value.region ?? QODER_SETTING_DEFAULTS.region,
     streamIdleTimeoutMs: value.streamIdleTimeoutMs ?? defaultStreamIdleTimeoutMs,
     responseHeaderTimeoutMs: value.responseHeaderTimeoutMs ?? defaultResponseHeaderTimeoutMs,
     modelQueueMaxWaitMs: value.modelQueueMaxWaitMs ?? defaultModelQueueMaxWaitMs,
