@@ -15,6 +15,8 @@ export interface QoderBrowserLoginProps {
   t: QoderCredentialInjected['t']
 }
 
+type LoginAction = 'begin' | 'cancel' | 'pat' | 'browser' | 'none' | 'savePat' | 'removePat'
+
 /** A single current identity, with browser and PAT management revealed only when needed. */
 export function QoderBrowserLogin({ region, operations, credentials, onBusyChange, t }: QoderBrowserLoginProps) {
   const [view, setView] = useState<QoderAuthorizationView>()
@@ -32,7 +34,7 @@ export function QoderBrowserLogin({ region, operations, credentials, onBusyChang
   const [accountRevision, setAccountRevision] = useState(0)
   const mounted = useRef(false)
   const revision = useRef(0)
-  const mutating = useRef(false)
+  const mutating = useRef<{ action: LoginAction; popup: Window | null }>()
   const waitingRef = useRef(false)
   const wakeRef = useRef<(() => void) | undefined>(undefined)
   const attempt = view?.attempt
@@ -60,7 +62,7 @@ export function QoderBrowserLogin({ region, operations, credentials, onBusyChang
       const version = revision.current
       try {
         const result = await read()
-        if (active && mounted.current && version === revision.current && !mutating.current) {
+        if (active && mounted.current && version === revision.current && (!mutating.current || mutating.current.action === 'begin')) {
           waitingRef.current = result.value.attempt !== undefined && ['waiting', 'verifying', 'saving'].includes(result.value.attempt.phase)
           setView(result.value); setPat(result.info); setReadFailed(false); setNow(Date.now())
           if (identityChanged) setAccountRevision(value => value + 1)
@@ -68,7 +70,7 @@ export function QoderBrowserLogin({ region, operations, credentials, onBusyChang
       } catch { if (mounted.current && version === revision.current) setReadFailed(true) }
       if (active && mounted.current) {
         clearTimeout(timer)
-        timer = setTimeout(() => { void poll() }, waitingRef.current ? 1000 : 10_000)
+        timer = setTimeout(() => { void poll() }, waitingRef.current || mutating.current?.action === 'begin' ? 1000 : 10_000)
       }
     }
     void poll()
@@ -94,12 +96,17 @@ export function QoderBrowserLogin({ region, operations, credentials, onBusyChang
     return () => { active = false }
   }, [credentials, view?.method, view?.configured, accountRevision])
 
-  const mutate = async (action: 'begin' | 'cancel' | 'pat' | 'browser' | 'none' | 'savePat' | 'removePat') => {
-    if (mutating.current) return
+  const mutate = async (action: LoginAction) => {
+    if (mutating.current) {
+      if (action !== 'cancel' || mutating.current.action !== 'begin' || !pending) return
+      mutating.current.popup?.close()
+    }
     const popup = action === 'begin' ? window.open('about:blank', '_blank') : null
     if (popup) popup.opener = null
     const version = ++revision.current
-    mutating.current = true
+    const mutation = { action, popup }
+    mutating.current = mutation
+    if (action === 'begin') wakeRef.current?.()
     onBusyChange?.(true)
     setBusy(true); setError(undefined); setMenu(false)
     try {
@@ -166,10 +173,12 @@ export function QoderBrowserLogin({ region, operations, credentials, onBusyChang
       if (mounted.current && version === revision.current) setError(action === 'savePat' ? 'patSaveFailed'
         : action === 'removePat' ? 'removeFailed' : action === 'none' ? 'browserRemoveFailed' : 'authorizationConnectionFailed')
     } finally {
-      mutating.current = false
-      onBusyChange?.(false)
-      if (mounted.current && version === revision.current) { revision.current++; setBusy(false) }
-      if (mounted.current) wakeRef.current?.()
+      if (mutating.current === mutation) {
+        mutating.current = undefined
+        onBusyChange?.(false)
+        if (mounted.current && version === revision.current) { revision.current++; setBusy(false) }
+        if (mounted.current) wakeRef.current?.()
+      }
     }
   }
 
@@ -199,7 +208,7 @@ export function QoderBrowserLogin({ region, operations, credentials, onBusyChang
         <span className={css.label} role="timer" aria-live="off">{t('loginTimeRemaining', { seconds: remaining })}</span>
         <div className={css.connectionActions}>
           {attempt.url ? <a className={css.primaryLink} href={attempt.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{t('reopenLogin')}</a> : null}
-          <button type="button" className={css.secondary} disabled={busy || !view.writable} onClick={() => { void mutate('cancel') }}>{t('cancelLogin')}</button>
+          <button type="button" className={css.secondary} disabled={(busy && mutating.current?.action !== 'begin') || !view.writable} onClick={() => { void mutate('cancel') }}>{t('cancelLogin')}</button>
           {attempt.url ? <button type="button" className={css.textButton} onClick={() => {
             if (!navigator.clipboard) { setCopyFailed(true); return }
             void navigator.clipboard.writeText(attempt.url!).then(() => {
