@@ -35,6 +35,22 @@ test('parallel no-session calls aggregate only within the same subscriber, regio
 // New DSH hosts send this purpose; the pinned older host types do not yet list it.
 const reviewPurpose = 'auto-review' as GenerateOptions['purpose']
 
+test('anonymous review sessions survive window eviction and reset when the tracker is cleared', async () => {
+  let now = 0
+  const tracker = new QoderTurnTracker({ now: () => now, unscopedWindowTtlMs: 100 })
+  const review = (model: string) => prepareQoderRequest({
+    provider: 'dsh-provider-qoder', model, messages: [], purpose: reviewPurpose,
+  }, 'subscriber', [], undefined, undefined, tracker, 'global')
+  const first = await review('model-a')
+  now = 100
+  await review('model-b') // Opening a different window evicts the expired one.
+  const next = await review('model-a')
+  assert.equal(next.sessionId, first.sessionId)
+  assert.notEqual(next.business.id, first.business.id)
+  tracker.clear()
+  assert.notEqual((await review('model-a')).sessionId, first.sessionId)
+})
+
 test('session-attributed auto review uses a separate fixed window without displacing the host turn', async () => {
   let now = 1_000
   const tracker = new QoderTurnTracker({ now: () => now })

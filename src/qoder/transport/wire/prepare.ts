@@ -3,6 +3,7 @@
 import type { QoderHostRun } from '../../turn.ts'
 
 import crypto from 'node:crypto'
+import { createSessionIdDeriver } from './session-id.ts'
 import { type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { selectedContextTier, type QoderCatalogModel } from '../../catalog.ts'
 import { QoderLlmError } from '../../errors.ts'
@@ -35,24 +36,12 @@ export interface PreparedQoderRequest {
 /** One tracker preserves agent-run identity across both model protocols. */
 export const qoderTurnTracker = new QoderTurnTracker()
 
-/**
- * Process-local mapping from a DSH conversation to Qoder's UUID session id.
- *
- * The upstream wire value must be a UUID rather than a provider-readable hash,
- * while model and image capabilities still need to resolve the same DSH session
- * to the same value. A restarted DSH process starts a new upstream session.
- */
-const qoderSessionIds = new Map<string, string>()
+const deriveSessionId = createSessionIdDeriver()
 
 /** Shared subscriber-and-region-scoped conversation identity for model and image requests. */
 export function qoderSessionId(userId: string, sessionId?: string, identityScope = ''): string {
   if (sessionId === undefined || sessionId.length === 0) return crypto.randomUUID()
-  const key = JSON.stringify([identityScope, userId, sessionId])
-  const existing = qoderSessionIds.get(key)
-  if (existing !== undefined) return existing
-  const created = crypto.randomUUID()
-  qoderSessionIds.set(key, created)
-  return created
+  return deriveSessionId(identityScope, userId, sessionId)
 }
 
 

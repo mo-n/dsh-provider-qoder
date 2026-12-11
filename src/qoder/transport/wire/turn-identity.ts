@@ -21,6 +21,7 @@
  */
 
 import crypto from 'node:crypto'
+import { createSessionIdDeriver } from './session-id.ts'
 import type { QoderHostRun } from '../../turn.ts'
 import type { QoderWireMessage, QoderWireTextPart } from './model-types.ts'
 
@@ -230,8 +231,7 @@ export class QoderTurnTracker {
   private hosted = new WeakMap<QoderHostRun, Map<string, { modelKey?: string; run: QoderRunState }>>()
   private readonly sessions = new Map<string, SessionTurnState>()
   private readonly aggregationWindows = new Map<string, AggregationWindowState>()
-  /** Process-local session mapping survives the bounded five-minute window cache. */
-  private readonly aggregationSessionIds = new Map<string, string>()
+  private deriveAggregationSessionId = createSessionIdDeriver()
 
   constructor(options: QoderTurnTrackerOptions = {}) {
     this.maxSessions = options.maxSessions ?? defaultMaxSessions
@@ -403,7 +403,7 @@ export class QoderTurnTracker {
   clear(): void {
     this.sessions.clear()
     this.aggregationWindows.clear()
-    this.aggregationSessionIds.clear()
+    this.deriveAggregationSessionId = createSessionIdDeriver()
     this.hosted = new WeakMap()
   }
 
@@ -424,11 +424,7 @@ export class QoderTurnTracker {
 
     // The wire session remains stable over multiple windows; only the agent run
     // and request set roll at the fixed boundary.
-    let sessionId = this.aggregationSessionIds.get(key)
-    if (sessionId === undefined) {
-      sessionId = wireSessionId ?? crypto.randomUUID()
-      this.aggregationSessionIds.set(key, sessionId)
-    }
+    const sessionId = wireSessionId ?? this.deriveAggregationSessionId(scope, modelKey)
     const run = openRun(now, sessionId, latestPromptName(messages))
     const window: AggregationWindowState = {
       expiresAt: now + this.unscopedWindowTtlMs,
