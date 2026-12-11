@@ -49,13 +49,14 @@ function storage() {
     beforeCommit(callback?: () => Promise<void>) { beforeCommit = callback },
   }
 }
-function fixture(store = storage(), refresh?: QoderAuthorizationTransport['refresh']) {
+function fixture(store = storage(), refresh?: QoderAuthorizationTransport['refresh'], preparation?: Promise<void>) {
   const completions = new Map<QoderRegion, ReturnType<typeof deferred<QoderBrowserGrant>>>()
   let begins = 0
   const manager = new QoderBrowserAuthorizationManager({ credentials: store.provider, changed: () => {},
     transport: region => ({
       begin: async () => {
         begins++
+        await preparation
         const done = deferred<QoderBrowserGrant>()
         completions.set(region, done)
         return { url: `https://${region === 'china' ? 'qoder.cn' : 'qoder.com'}/device/selectAccounts?challenge=test`,
@@ -175,10 +176,16 @@ test('device renewal is lazy, rotates both tokens, preserves subscriber identity
 })
 
 test('shared login persists JSON-only credentials, excludes secrets from views and survives restart', async () => {
-  const f = fixture()
+  const preparation = deferred<void>()
+  const f = fixture(storage(), undefined, preparation.promise)
   assert.equal((await f.manager.describe('global')).method, 'pat')
-  await Promise.all([f.manager.begin('global'), f.manager.begin('global')])
+  const starting = Promise.all([f.manager.begin('global'), f.manager.begin('global')])
+  await nextTurn()
   assert.equal(f.begins(), 1)
+  preparation.resolve()
+  const [first, concurrent] = await starting
+  assert.equal(first.attempt?.url, 'https://qoder.com/device/selectAccounts?challenge=test')
+  assert.deepEqual(concurrent.attempt, first.attempt)
   const value = grant()
   value.refreshExpiresAt = undefined
   value.credentials.organizationId = undefined
