@@ -20,6 +20,7 @@ interface Attempt {
   controller: AbortController
   expiresAt: number
   url?: string
+  ready: Promise<void>
   done?: Promise<void>
   cleanupFailed?: boolean
   failure?: 'storage' | 'connection' | 'authorization'
@@ -124,16 +125,18 @@ export class QoderBrowserAuthorizationManager {
     const generation = this.regionGeneration
     await this.assertWritable(region)
     this.assertRegion(region, generation)
-    if (pending(this.attempts.get(region))) return this.describe(region)
-    const attempt: Attempt = { id: randomUUID(), phase: 'waiting', controller: new AbortController(), expiresAt: Date.now() + 300_000 }
-    this.attempts.set(region, attempt)
-    attempt.done = this.login(region, attempt)
-    // begin() creates the URL without waiting for website verification.
-    await Promise.resolve()
+    let attempt = this.attempts.get(region)
+    if (!attempt || !pending(attempt)) {
+      const ready = Promise.withResolvers<void>()
+      attempt = { id: randomUUID(), phase: 'waiting', controller: new AbortController(), expiresAt: Date.now() + 300_000, ready: ready.promise }
+      this.attempts.set(region, attempt)
+      attempt.done = this.login(region, attempt, ready.resolve)
+    }
+    await attempt.ready
     return this.describe(region)
   }
 
-  private async login(region: QoderRegion, attempt: Attempt): Promise<void> {
+  private async login(region: QoderRegion, attempt: Attempt, notifyReady: () => void): Promise<void> {
     let previous: CredentialRecord | undefined
     let installed: string | undefined
     try {
@@ -141,6 +144,7 @@ export class QoderBrowserAuthorizationManager {
       this.assertAttempt(region, attempt)
       attempt.url = flow.url
       attempt.expiresAt = flow.expiresAt
+      notifyReady()
       const grant = await flow.complete()
       this.assertAttempt(region, attempt)
       attempt.phase = 'saving'
@@ -168,6 +172,7 @@ export class QoderBrowserAuthorizationManager {
         : error instanceof QoderLlmError && error.code === 'TIMEOUT' && Date.now() >= attempt.expiresAt ? 'timeout' : 'failed'
     } finally {
       attempt.url = undefined
+      notifyReady() // Also unblock begin() if preparation failed or was cancelled.
     }
   }
 

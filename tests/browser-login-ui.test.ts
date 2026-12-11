@@ -2,6 +2,7 @@ import { success as operationSuccess, accepted } from './helpers/operation-resul
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mountBrowserLogin, nodes } from './helpers/browser-login.ts'
+import { deferred } from './helpers/timing.ts'
 import type { QoderAuthorizationOperations } from '../src/client/credential-operations.ts'
 import type { QoderAuthorizationView } from '../src/qoder/authorization.ts'
 import type { QoderBrowserLoginProps } from '../src/client/QoderBrowserLogin.tsx'
@@ -42,6 +43,43 @@ for (const popup of [true, false]) {
     ui.unmount()
     assert.deepEqual(f.calls, popup ? ['begin', 'cancel'] : ['begin'])
     assert.equal(ui.lateUpdates(), 0)
+  })
+}
+
+for (const cancelReturnsFirst of [true, false]) {
+  test(`cancel during URL preparation ignores the begin response when cancel returns ${cancelReturnsFirst ? 'first' : 'last'}`, async () => {
+    const f = fixture()
+    const begin = deferred<ReturnType<typeof success>>()
+    const cancel = deferred<ReturnType<typeof success>>()
+    const waiting = { id: 'preparing', phase: 'waiting' as const, expiresAt: Date.now() + 300_000 }
+    f.operations.begin = () => {
+      f.set({ ...view(), attempt: waiting })
+      return begin.promise
+    }
+    f.operations.cancel = () => cancel.promise
+    const busy: boolean[] = []
+    const ui = await mountBrowserLogin(f.operations, { onBusyChange: value => busy.push(value) })
+    ui.click('Sign in with Qoder')
+    ui.poll(); await ui.settle()
+    assert.equal(ui.click('Cancel sign-in'), true)
+    assert.equal(ui.popup.closed, true)
+    if (cancelReturnsFirst) {
+      cancel.resolve(success(view()))
+      await ui.settle()
+    }
+    begin.resolve(success({ ...view(), attempt: { ...waiting, url: 'https://qoder.com/device/selectAccounts' } }))
+    await ui.settle()
+    if (!cancelReturnsFirst) {
+      assert.equal(busy.at(-1), true)
+      assert.equal(ui.click('Cancel sign-in'), false)
+      cancel.resolve(success(view()))
+      await ui.settle()
+    }
+    assert.equal(ui.popup.url, '')
+    assert.equal(busy.at(-1), false)
+    assert.match(ui.text(), /Sign in with Qoder/)
+    assert.doesNotMatch(ui.text(), /Reopen Qoder website/)
+    ui.unmount()
   })
 }
 
