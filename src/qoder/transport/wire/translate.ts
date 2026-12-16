@@ -365,6 +365,10 @@ function limitRequestImages(
   return limited
 }
 
+function joinSystemTextBlocks(parts: readonly string[]): string {
+  return parts.map(part => part.trim()).filter(Boolean).join('\n\n')
+}
+
 export async function validateAndTranslateMessages(
   messages: readonly QoderMessage[],
   systemPrompt?: string,
@@ -385,8 +389,11 @@ export async function validateAndTranslateMessages(
   turnMessages.set(output, projectUserMessages(messages))
   let lastAssistantToolCallIds: string[] = []
 
-  if (typeof systemPrompt === 'string' && systemPrompt.trim().length > 0) {
-    output.push({ role: 'system', content: systemPrompt })
+  if (typeof systemPrompt === 'string') {
+    const trimmedSystem = systemPrompt.trim()
+    if (trimmedSystem.length > 0) {
+      output.push({ role: 'system', content: trimmedSystem })
+    }
   }
 
   for (const message of requestMessages) {
@@ -420,6 +427,7 @@ export async function validateAndTranslateMessages(
     }
 
     let text = ''
+    const systemTextParts: string[] = []
     let reasoningText = ''
     const userContent: Array<QoderWireTextPart | QoderWireImagePart | undefined> = []
     const pendingImages: Array<{ slot: number; block: ImageBlock }> = []
@@ -428,6 +436,7 @@ export async function validateAndTranslateMessages(
     for (const block of contentBlocks) {
       if (block.type === 'text') {
         text += block.text
+        if (message.role === 'system') systemTextParts.push(block.text)
         if (message.role === 'user' || toolResults.length > 0) userContent.push({ type: 'text', text: block.text })
         continue
       }
@@ -482,6 +491,12 @@ export async function validateAndTranslateMessages(
     }
 
     const wireRole = (toolResults.length > 0 ? 'user' : message.role) as 'system' | 'user'
+    if (wireRole === 'system') {
+      const systemText = joinSystemTextBlocks(systemTextParts)
+      if (systemText.length === 0) continue
+      output.push({ role: 'system', content: systemText })
+      continue
+    }
     if (wireRole === 'user' && !hasImage && text.trim().length === 0) {
       continue
     }

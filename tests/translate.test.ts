@@ -168,8 +168,8 @@ test('Qoder rewrites only the standard identity line in conversation and compact
   ]
   const suffix = `  \r\n\r\n${instructions.join('\r\n\r\n')}\r\n`
   const system = identity + suffix
-  const original = { role: 'system', content: system }
-  const replaced = { role: 'system', content: rewritten + suffix }
+  const original = { role: 'system', content: system.trim() }
+  const replaced = { role: 'system', content: (rewritten + suffix).trim() }
 
   // DSH 0.1.5+ passes the system prompt as a frozen role: 'system' message in options.messages.
   const frozenSystemMessage = createSystemMessage(system)
@@ -204,10 +204,91 @@ test('Qoder rewrites only the standard identity line in conversation and compact
       provider: 'dsh-provider-qoder', model: 'cmodel',
       system: custom, messages: [createSystemMessage(custom)],
     }), [
-      { role: 'system', content: custom },
-      { role: 'system', content: custom },
+      { role: 'system', content: custom.trim() },
+      { role: 'system', content: custom.trim() },
     ])
   }
+})
+
+test('Qoder joins multi-block system messages with blank lines and rewrites the leading identity block', async () => {
+  const identity = 'You are an AI agent powered by DeepSeek Harness.'
+  const rewritten = 'You are an AI coding assistant using a model served by Qoder.'
+  const persona = 'You are a coding agent powered by the mmodel_latest model.'
+  const guidance = 'Tokens prefixed with @ are paths the user explicitly referenced.'
+
+  const freezeSystem = (parts: readonly string[]): Message => {
+    const message: Message = {
+      ...createSystemMessage(''),
+      content: parts.map(text => Object.freeze({ type: 'text' as const, text })),
+    }
+    Object.freeze(message.content)
+    return Object.freeze(message)
+  }
+
+  const head = freezeSystem([identity, persona, guidance])
+  const update = freezeSystem([
+    'The following replaces the earlier instructions from deployment:persona-prefix.',
+    'You are a coding agent powered by the dfmodel model.',
+  ])
+  const messages = [head, update]
+  Object.freeze(messages)
+  const originalHead = { role: 'system', content: [identity, persona, guidance].join('\n\n') }
+  const replacedHead = { role: 'system', content: [rewritten, persona, guidance].join('\n\n') }
+  const expectedUpdate = {
+    role: 'system',
+    content: 'The following replaces the earlier instructions from deployment:persona-prefix.\n\nYou are a coding agent powered by the dfmodel model.',
+  }
+
+  const options: GenerateOptions = {
+    provider: 'dsh-provider-qoder',
+    model: 'mmodel_latest',
+    messages,
+  }
+  assert.deepEqual(await translateQoderMessages(options), [replacedHead, expectedUpdate])
+  assert.deepEqual(await translateQoderMessages({ ...options, purpose: 'compaction' }), [replacedHead, expectedUpdate])
+  assert.deepEqual(await translateQoderMessages(options, undefined, { replaceSystemPrompt: false }), [originalHead, expectedUpdate])
+  for (const purpose of ['session-title', 'auto-review'] as GenerateOptions['purpose'][]) {
+    assert.deepEqual(await translateQoderMessages({ ...options, purpose }), [originalHead, expectedUpdate])
+  }
+
+  // Blank blocks in multi-block system messages are omitted; all-empty system messages are skipped.
+  const padded = freezeSystem(['', `  ${identity}  `, '   ', `${persona}\n`, ''])
+  const emptyMulti = freezeSystem(['', '   \n\t  '])
+  const emptyArray = freezeSystem([])
+  assert.deepEqual(
+    await translateQoderMessages({
+      provider: 'dsh-provider-qoder',
+      model: 'mmodel_latest',
+      messages: [padded, emptyMulti, emptyArray],
+    }),
+    [{ role: 'system', content: `${rewritten}\n\n${persona}` }],
+  )
+
+  // Multi-block custom openers or inline suffixes must not trigger identity replacement.
+  for (const customParts of [
+    [`${identity} Follow custom instructions.`, 'Section 2'],
+    ['Custom preamble.', identity],
+  ]) {
+    assert.deepEqual(
+      await translateQoderMessages({
+        provider: 'dsh-provider-qoder',
+        model: 'mmodel_latest',
+        messages: [freezeSystem(customParts)],
+      }),
+      [{ role: 'system', content: customParts.join('\n\n') }],
+    )
+  }
+
+  // Single-block system messages are trimmed like multi-block sections, matching DSH adapters.
+  const leadingNewline = `\n${identity}`
+  assert.deepEqual(
+    await translateQoderMessages({
+      provider: 'dsh-provider-qoder',
+      model: 'mmodel_latest',
+      messages: [createSystemMessage(leadingNewline)],
+    }),
+    [{ role: 'system', content: rewritten }],
+  )
 })
 
 test('Qoder requests skip empty user messages while preserving retry identity', async () => {
