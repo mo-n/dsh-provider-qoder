@@ -21,6 +21,7 @@ Use your Qoder subscription in DeepSeek Harness (DSH).
 - Switch between Global and China service regions.
 - Support for Qoder model queues with visible waiting progress.
 - Integrated Qoder web search.
+- Register Qoder's monthly usage percentage with dsh-pet when its balance API is available.
 - Multimodal input, image generation, and image search.
 - Switch between the model's available context tiers during a conversation.
 
@@ -59,6 +60,7 @@ Alternatively, select **Use PAT**, enter your token, and click **Save and use PA
 ### 2. View Account & Manage Models
 
 Open **Settings → Qoder** to view account and quota details, configure web search, and adjust enabled models.
+When dsh-pet is installed, Qoder is also available as a balance provider and displays its reported monthly usage percentage, falling back to the subscription quota when that value is missing.
 
 <p align="center">
   <img src="./assets/account-quota.png" alt="Qoder account quota and model settings" width="650" />
