@@ -52,6 +52,22 @@ export function qoderMonthlyUsagePercentage(account: Pick<QoderAccountInfo, 'usa
   return Math.min(100, Math.max(0, percentage ?? 0))
 }
 
+/**
+ * Build the monthly usage window dsh-pet displays. The reset countdown uses
+ * the plan expiry already shown in the Qoder account panel when present.
+ */
+export function qoderBalanceWindow(account: Pick<QoderAccountInfo, 'usage' | 'plan'>): {
+  monthly: number
+  monthlyResetsAt?: string
+} {
+  const monthly = qoderMonthlyUsagePercentage(account)
+  const endDate = account.plan?.endDate
+  const monthlyResetsAt = endDate !== undefined && Number.isFinite(Date.parse(endDate))
+    ? endDate
+    : undefined
+  return monthlyResetsAt === undefined ? { monthly } : { monthly, monthlyResetsAt }
+}
+
 export function bindQoderBalance(
   ctx: Context,
   resolveTransport: () => Pick<QoderTransport, 'readAccount'>,
@@ -68,7 +84,7 @@ export function bindQoderBalance(
           ok: true,
           provider,
           shape: 'windows',
-          data: { monthly: qoderMonthlyUsagePercentage(account) },
+          data: qoderBalanceWindow(account),
         }
       },
     }), 'provider-qoder: balance provider')

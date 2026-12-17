@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { qoderMonthlyUsagePercentage } from '../src/dsh/balance.ts'
+import { qoderBalanceWindow, qoderMonthlyUsagePercentage } from '../src/dsh/balance.ts'
 
 test('Qoder balance prefers totalUsagePercentage', () => {
   assert.equal(qoderMonthlyUsagePercentage({
@@ -70,4 +70,33 @@ test('Qoder balance falls back to zero instead of throwing without usage data', 
       orgResourcePackage: { total: 100, used: 50, percentage: 50, unit: 'credits' },
     },
   }), 0)
+})
+
+test('Qoder balance passes the plan expiry shown in the account panel as the monthly reset time', () => {
+  assert.deepEqual(qoderBalanceWindow({
+    usage: {
+      userQuota: { total: 3000, used: 706, remaining: 2294, percentage: 23.53, unit: 'credits' },
+    },
+    plan: {
+      userType: 'pro',
+      planTierName: 'Pro',
+      isPersonalVersion: false,
+      endDate: '2027-01-03T01:05:00.000Z',
+    },
+  }), {
+    monthly: 23.53,
+    monthlyResetsAt: '2027-01-03T01:05:00.000Z',
+  })
+})
+
+test('Qoder balance omits the reset time when the account has no plan expiry', () => {
+  assert.deepEqual(qoderBalanceWindow({ usage: { totalUsagePercentage: 24 } }), { monthly: 24 })
+  assert.deepEqual(qoderBalanceWindow({
+    plan: {
+      userType: 'pro',
+      planTierName: 'Pro',
+      isPersonalVersion: true,
+      endDate: 'not-a-date',
+    },
+  }), { monthly: 0 })
 })

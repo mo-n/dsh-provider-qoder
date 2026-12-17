@@ -61,7 +61,7 @@ dsh plugin --profile web add dsh-provider-qoder
 ### 2. 查看账号与设置模型
 
 打开 **设置 → Qoder** 查看账号额度与重置时间，并可切换联网搜索策略与调整启用的模型。
-安装 dsh-pet 后，Qoder 也会出现在余额服务商列表中，并显示服务端报告的月度已用百分比；该值缺失时按订阅额度计算。
+安装 dsh-pet 后，Qoder 也会出现在余额服务商列表中，并显示服务端报告的月度已用百分比；该值缺失时按订阅额度计算。重置倒计时使用 Qoder 账号面板中显示的订阅套餐有效期。
 
 <p align="center">
   <img src="./assets/account-quota_CN.png" alt="Qoder 账号额度与模型设置" width="650" />

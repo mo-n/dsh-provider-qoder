@@ -60,7 +60,7 @@ Alternatively, select **Use PAT**, enter your token, and click **Save and use PA
 ### 2. View Account & Manage Models
 
 Open **Settings → Qoder** to view account and quota details, configure web search, and adjust enabled models.
-When dsh-pet is installed, Qoder is also available as a balance provider and displays its reported monthly usage percentage, falling back to the subscription quota when that value is missing.
+When dsh-pet is installed, Qoder is also available as a balance provider and displays its reported monthly usage percentage, falling back to the subscription quota when that value is missing. The reset countdown uses the subscriber plan expiry shown in the Qoder account panel.
 
 <p align="center">
   <img src="./assets/account-quota.png" alt="Qoder account quota and model settings" width="650" />
