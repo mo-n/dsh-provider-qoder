@@ -72,12 +72,14 @@ export class DefaultQoderTransport implements QoderTransport {
   private readonly onQueueUpdate: QoderTransportOptions['onQueueUpdate']
   private readonly onModelRefusal: QoderTransportOptions['onModelRefusal']
   private readonly captureQueueLeaseOwner: QoderTransportOptions['captureQueueLeaseOwner']
+  private readonly consumePostCompact: QoderTransportOptions['consumePostCompact']
 
   constructor(options: QoderTransportOptions) {
     this.modelQueueMaxWaitMs = options.modelQueueMaxWaitMs
     this.onQueueUpdate = options.onQueueUpdate
     this.onModelRefusal = options.onModelRefusal
     this.captureQueueLeaseOwner = options.captureQueueLeaseOwner
+    this.consumePostCompact = options.consumePostCompact
     this.region = options.region
     this.requestCompression = options.requestCompression ?? defaultRequestCompression
     this.requestCompressionMinChars = options.requestCompressionMinChars ?? defaultRequestCompressionMinChars
@@ -329,6 +331,12 @@ export class DefaultQoderTransport implements QoderTransport {
     })
     // Image publication may have refreshed a rejected job token.
     const chatCredentials = await lease.resolve(options.signal)
+    if (options.signal?.aborted) throw aborted('Request was aborted prior to generation.')
+    const reselectModelPool = options.purpose === undefined
+      && options.sessionId !== undefined
+      && this.consumePostCompact?.(String(options.sessionId)) === true
+      ? 'post_compact' as const
+      : undefined
     const inferenceRoute = this.resolveInferenceRoute(queueOwner?.run)
     const stream = this.modelTransport === 'legacy' ? streamQoderChat : streamModelServerChat
     yield* stream(options, model, chatCredentials, messages, {
@@ -336,6 +344,7 @@ export class DefaultQoderTransport implements QoderTransport {
       logger: this.logger,
       region: this.region,
       inferenceRoute,
+      reselectModelPool,
       requestCompression: this.requestCompression,
       requestCompressionMinChars: this.requestCompressionMinChars,
       requestCompressionLevel: this.requestCompressionLevel,

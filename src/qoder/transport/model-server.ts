@@ -12,7 +12,7 @@ import { readModelErrorBody } from './request.ts'
 import { type QoderLogger } from './logging.ts'
 import { prepareQoderRequest, type PreparedQoderRequest } from './wire/prepare.ts'
 import { parseModelServerSse } from './wire/model-server-sse.ts'
-import { qoderClientType, qoderModelClientHeaders } from './wire/client-identity.ts'
+import { qoderClientType, qoderModelClientHeaders, qoderReselectModelPoolHeader, type QoderModelPoolReselectReason } from './wire/client-identity.ts'
 import type { QoderCredentials } from './wire/credentials.ts'
 import type { QoderWireMessage } from './wire/model-types.ts'
 
@@ -20,6 +20,7 @@ export interface QoderModelServerDependencies {
   fetch: typeof fetch
   logger?: QoderLogger
   region: QoderRegion
+  reselectModelPool?: QoderModelPoolReselectReason
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
@@ -127,6 +128,7 @@ export async function* streamModelServerChat(
           headers: {
             ...attributionHeaders(),
             ...qoderModelClientHeaders(),
+            ...dependencies.reselectModelPool === undefined ? {} : { [qoderReselectModelPoolHeader]: dependencies.reselectModelPool },
             'Accept': 'text/event-stream',
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${activeCredentials.authToken}`,

@@ -23,6 +23,7 @@ import type { QoderDiscoveredEndpoint, QoderEndpointRoute } from './endpoint-dis
 import { readModelErrorBody } from './request.ts'
 import { redactLogValue, type QoderLogger } from './logging.ts'
 import { buildAuthHeaders, type CosyCredentials } from './wire/cosy.ts'
+import { qoderReselectModelPoolHeader, type QoderModelPoolReselectReason } from './wire/client-identity.ts'
 import { qoderEncodeBodyBytes } from './wire/encoding.ts'
 import { prepareQoderRequest } from './wire/prepare.ts'
 import { encodeQoderRequest } from './wire/serialize.ts'
@@ -37,6 +38,7 @@ export interface QoderChatDependencies {
   logger?: QoderLogger
   region: QoderRegion
   inferenceRoute?: QoderInferenceRoute
+  reselectModelPool?: QoderModelPoolReselectReason
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
@@ -211,6 +213,7 @@ async function* streamAttempt(
           ...attributionHeaders(),
           ...buildAuthHeaders(encodedBytes, chatUrl, activeCredentials),
           ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
+          ...dependencies.reselectModelPool === undefined ? {} : { [qoderReselectModelPoolHeader]: dependencies.reselectModelPool },
           'X-Request-Id': request.request_id,
           'X-Session-ID': request.session_id,
         },
