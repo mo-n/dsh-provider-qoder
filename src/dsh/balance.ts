@@ -3,11 +3,14 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { QoderAccountInfo, QoderQuota } from '../qoder/account.ts'
 import type { QoderTransport } from '../qoder/transport/index.ts'
+import { redactLogValue, type QoderLogger } from '../qoder/transport/logging.ts'
 import { QODER_PROVIDER_ID } from './provider.ts'
 
+const QODER_BALANCE_TIMEOUT_MS = 20_000
+
 interface QoderBalanceProviderApi {
-  balance: {
-    register(definition: {
+  balance?: {
+    register?: (definition: {
       id: string
       name: string
       timeoutMs: number
@@ -15,9 +18,9 @@ interface QoderBalanceProviderApi {
         ok: true
         provider: string
         shape: 'windows'
-        data: { monthly: number }
+        data: { monthly: number; monthlyResetsAt?: string }
       }>
-    }): () => void
+    }) => () => void
   }
 }
 
@@ -71,22 +74,33 @@ export function qoderBalanceWindow(account: Pick<QoderAccountInfo, 'usage' | 'pl
 export function bindQoderBalance(
   ctx: Context,
   resolveTransport: () => Pick<QoderTransport, 'readAccount'>,
+  logger?: QoderLogger,
 ): void {
   ctx.inject(['petApi7340'], petCtx => {
-    const api = petCtx.get('petApi7340') as QoderBalanceProviderApi
-    petCtx.effect(() => api.balance.register({
-      id: QODER_PROVIDER_ID,
-      name: 'Qoder',
-      timeoutMs: 20_000,
-      async fetch({ provider }) {
-        const account = await resolveTransport().readAccount({ force: true })
-        return {
-          ok: true,
-          provider,
-          shape: 'windows',
-          data: qoderBalanceWindow(account),
-        }
-      },
-    }), 'provider-qoder: balance provider')
+    const api = petCtx.get('petApi7340') as QoderBalanceProviderApi | undefined
+    const balance = api?.balance
+    const register = balance?.register
+    if (typeof register !== 'function') return
+    try {
+      petCtx.effect(() => register.call(balance, {
+        id: QODER_PROVIDER_ID,
+        name: 'Qoder',
+        timeoutMs: QODER_BALANCE_TIMEOUT_MS,
+        async fetch({ provider }) {
+          const account = await resolveTransport().readAccount({
+            force: true,
+            signal: AbortSignal.timeout(QODER_BALANCE_TIMEOUT_MS),
+          })
+          return {
+            ok: true,
+            provider,
+            shape: 'windows',
+            data: qoderBalanceWindow(account),
+          }
+        },
+      }), 'provider-qoder: balance provider')
+    } catch (error) {
+      logger?.warn?.('[Qoder Balance] Failed to register dsh-pet balance provider', redactLogValue(error))
+    }
   })
 }

@@ -102,7 +102,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     return { ...transport, models: modelsFor(value, transport.region), webSearchMode: value.webSearchMode ?? QODER_SETTING_DEFAULTS.webSearchMode }
   }
   const runtime = new QoderTransportRuntime(current(), (value, runtimeContext) => createTransport(value, runtimeContext))
-  bindQoderBalance(ctx, () => runtime.transport)
+  bindQoderBalance(ctx, () => runtime.transport, logger)
   const imageTools = bindQoderImageTools(ctx, {
     logger,
     resolveTransport: () => runtime.transport,
