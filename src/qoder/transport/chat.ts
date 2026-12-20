@@ -38,7 +38,7 @@ export interface QoderChatDependencies {
   logger?: QoderLogger
   region: QoderRegion
   inferenceRoute?: QoderInferenceRoute
-  reselectModelPool?: QoderModelPoolReselectReason
+  reselectModelPool?: QoderModelPoolReselectReason | (() => QoderModelPoolReselectReason | undefined)
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
@@ -192,10 +192,17 @@ async function* streamAttempt(
           }, dependencies.responseHeaderTimeoutMs)
           try {
             dependencies.hostRun?.assertDispatchAllowed?.()
+            requestController.signal.throwIfAborted()
+            const reselect = typeof dependencies.reselectModelPool === 'function'
+              ? dependencies.reselectModelPool()
+              : dependencies.reselectModelPool
+            const dispatchHeaders = reselect === undefined
+              ? headers
+              : { ...headers, [qoderReselectModelPoolHeader]: reselect }
             dispatched = true
             gotHttpStatus = false
             const pending = dependencies.fetch(chatUrl, {
-              method: 'POST', headers, body: wireBody, signal: requestController.signal,
+              method: 'POST', headers: dispatchHeaders, body: wireBody, signal: requestController.signal,
               ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
             })
             dependencies.onBusinessRequest?.({ business: request.business, sessionId: request.session_id, modelKey: request.model_config.key, credentials: activeCredentials })
@@ -213,7 +220,6 @@ async function* streamAttempt(
           ...attributionHeaders(),
           ...buildAuthHeaders(encodedBytes, chatUrl, activeCredentials),
           ...endpoint === undefined ? {} : { 'X-Qoder-Region': endpoint.regionHeader },
-          ...dependencies.reselectModelPool === undefined ? {} : { [qoderReselectModelPoolHeader]: dependencies.reselectModelPool },
           'X-Request-Id': request.request_id,
           'X-Session-ID': request.session_id,
         },

@@ -332,10 +332,20 @@ export class DefaultQoderTransport implements QoderTransport {
     // Image publication may have refreshed a rejected job token.
     const chatCredentials = await lease.resolve(options.signal)
     if (options.signal?.aborted) throw aborted('Request was aborted prior to generation.')
-    const reselectModelPool = options.purpose === undefined
-      && options.sessionId !== undefined
-      && this.consumePostCompact?.(String(options.sessionId)) === true
-      ? 'post_compact' as const
+    const sessionId = options.purpose === undefined && options.sessionId !== undefined
+      ? String(options.sessionId)
+      : undefined
+    const consumePostCompact = this.consumePostCompact
+    let reselectResolved = false
+    let reselectValue: 'post_compact' | undefined
+    const reselectModelPool = sessionId !== undefined && consumePostCompact !== undefined
+      ? (): 'post_compact' | undefined => {
+          if (!reselectResolved) {
+            reselectResolved = true
+            reselectValue = consumePostCompact(sessionId) ? 'post_compact' : undefined
+          }
+          return reselectValue
+        }
       : undefined
     const inferenceRoute = this.resolveInferenceRoute(queueOwner?.run)
     const stream = this.modelTransport === 'legacy' ? streamQoderChat : streamModelServerChat

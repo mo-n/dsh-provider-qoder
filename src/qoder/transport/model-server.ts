@@ -20,7 +20,7 @@ export interface QoderModelServerDependencies {
   fetch: typeof fetch
   logger?: QoderLogger
   region: QoderRegion
-  reselectModelPool?: QoderModelPoolReselectReason
+  reselectModelPool?: QoderModelPoolReselectReason | (() => QoderModelPoolReselectReason | undefined)
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
@@ -118,8 +118,15 @@ export async function* streamModelServerChat(
             headerTimer = setTimeout(() => { headerTimedOut = true; controller.abort('response header timeout') }, dependencies.responseHeaderTimeoutMs)
             try {
               dependencies.hostRun?.assertDispatchAllowed?.()
+              controller.signal.throwIfAborted()
+              const reselect = typeof dependencies.reselectModelPool === 'function'
+                ? dependencies.reselectModelPool()
+                : dependencies.reselectModelPool
+              const dispatchHeaders = reselect === undefined
+                ? headers
+                : { ...headers, [qoderReselectModelPoolHeader]: reselect }
               const pending = dependencies.fetch(getQoderModelServerUrl(dependencies.region), {
-                method: 'POST', headers, body: wireBody, signal: controller.signal,
+                method: 'POST', headers: dispatchHeaders, body: wireBody, signal: controller.signal,
               })
               dependencies.onBusinessRequest?.({ business: request.business, sessionId: request.sessionId, modelKey: request.modelKey, credentials: activeCredentials })
               return await pending
@@ -128,7 +135,6 @@ export async function* streamModelServerChat(
           headers: {
             ...attributionHeaders(),
             ...qoderModelClientHeaders(),
-            ...dependencies.reselectModelPool === undefined ? {} : { [qoderReselectModelPoolHeader]: dependencies.reselectModelPool },
             'Accept': 'text/event-stream',
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${activeCredentials.authToken}`,
