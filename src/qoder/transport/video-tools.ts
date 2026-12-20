@@ -90,9 +90,17 @@ function safeUpstreamCode(raw: string): string | undefined {
   return visit(value)
 }
 
+function sanitizeUpstreamErrorText(raw: string, maxLength: number): string {
+  return raw
+    .replace(/https?:\/\/[^\s"'<>]+/giu, '[redacted-url]')
+    .replace(/data:[^\s"'<>]+/giu, '[redacted-data-url]')
+    .trim()
+    .slice(0, maxLength)
+}
+
 function safeTaskErrorCode(raw: unknown): string | undefined {
   if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw)
-  if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim().slice(0, 64)
+  if (typeof raw === 'string' && raw.trim().length > 0) return sanitizeUpstreamErrorText(raw, 64)
   return undefined
 }
 
@@ -260,7 +268,8 @@ function parseTaskInfo(payload: unknown): QoderVideoTaskInfo {
   const expiresAt = pickFiniteNumber(root, ['expires_at'])
   const errObj = record(root?.error)
   const errCode = safeTaskErrorCode(errObj?.code)
-  const errMsg = pickString(errObj, ['message'])
+  const rawErrMsg = pickString(errObj, ['message'])
+  const errMsg = rawErrMsg === undefined ? undefined : sanitizeUpstreamErrorText(rawErrMsg, 256)
   const error: QoderVideoTaskError | undefined = errCode !== undefined || errMsg !== undefined
     ? { code: errCode ?? 'unknown', message: errMsg ?? 'Unknown error' }
     : undefined
@@ -321,7 +330,7 @@ export async function submitVideo(
       [],
       request.hostRun ? 'conversation' : 'auxiliary',
       requestId,
-      qoderDefaultVideoModel,
+      undefined,
       request.hostRun,
       { sessionId, fallbackBusinessName: request.prompt },
     )
@@ -691,23 +700,31 @@ export async function downloadVideo(
       throw new Error('Generated result is not a supported video format')
     }
 
+    let closed = false
+    const close = async (): Promise<void> => {
+      if (closed) return
+      closed = true
+      await reader.cancel().catch(() => undefined)
+      try { reader.releaseLock() } catch { /* Already released. */ }
+      await response.body?.cancel().catch(() => undefined)
+    }
+
     const stream = (async function* (): AsyncGenerator<Uint8Array> {
       let total = prefix.byteLength
       try {
+        if (closed) return
         yield new Uint8Array(prefix.buffer, prefix.byteOffset, prefix.byteLength)
-        while (true) {
+        while (!closed) {
           activeSignal.throwIfAborted()
           const { done, value } = await abortableOperation(reader.read(), activeSignal)
-          if (done) break
+          if (done || closed) break
           if (value.byteLength === 0) continue
           total += value.byteLength
           if (total > maxVideoBytes) throw new Error('Generated video exceeds 256 MiB limit')
           yield value
         }
       } finally {
-        void reader.cancel().catch(() => undefined)
-        reader.releaseLock()
-        await response.body?.cancel().catch(() => undefined)
+        await close()
       }
     })()
 
@@ -715,6 +732,7 @@ export async function downloadVideo(
       mediaType,
       ...contentLength === undefined ? {} : { contentLength },
       stream,
+      close,
     }
   }
   throw new Error('Generated video exceeded 5 redirects')

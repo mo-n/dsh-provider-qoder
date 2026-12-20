@@ -51,6 +51,8 @@ export interface QoderVideoDownloadResult {
   mediaType: string
   stream: AsyncIterable<Uint8Array>
   contentLength?: number
+  /** Release the underlying reader and connection, including when `stream` was never iterated. */
+  close?: () => Promise<void>
 }
 
 /** Task completed upstream; delivery failed.

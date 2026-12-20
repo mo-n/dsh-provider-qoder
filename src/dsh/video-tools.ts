@@ -111,6 +111,7 @@ async function resolveInputReference(
   media: VideoMediaArg | undefined,
   fs: VideoFileSystem,
   signal: AbortSignal,
+  cwd?: string,
 ): Promise<QoderVideoInputReference | undefined> {
   if (mode === 'text_to_video') {
     if (media?.first_frame !== undefined || (media?.references !== undefined && media.references.length > 0)) {
@@ -156,7 +157,7 @@ async function resolveInputReference(
   if (typeof fs.resolve !== 'function' || typeof fs.readBytes !== 'function') {
     throw new QoderLlmError('Host filesystem does not support reading local input images.', 'INVALID_REQUEST')
   }
-  const target = await fs.resolve(trimmed, { signal })
+  const target = await fs.resolve(trimmed, { ...cwd === undefined ? {} : { cwd }, signal })
   const data = await fs.readBytes(target, signal, maxVideoInputImageBytes)
   const detected = detectRasterImageMediaType(data)
   if (!detected) {
@@ -209,10 +210,15 @@ export function bindQoderVideoTools(ctx: Context, options: QoderVideoToolsOption
       if (remaining <= 0) return last
       await sleep(Math.min(delay, remaining), signal)
       signal.throwIfAborted()
+      const budget = deadline - now()
+      if (budget <= 0) return last
+      const budgetSignal = AbortSignal.timeout(budget)
+      const pollSignal = AbortSignal.any([signal, budgetSignal])
       try {
-        last = await transport.getVideoTask!(taskId, signal, sessionId)
+        last = await transport.getVideoTask!(taskId, pollSignal, sessionId)
       } catch (error) {
         if (signal.aborted) throw error
+        if (budgetSignal.aborted || deadline - now() <= 0) return last
         // Transient poll errors do not imply the task failed; keep checking until deadline.
         options.logger?.warn?.('[Qoder Video] Status poll failed; continuing', { taskId, ...videoFailureDetails(error) })
       }
@@ -360,7 +366,8 @@ export function bindQoderVideoTools(ctx: Context, options: QoderVideoToolsOption
               throw new Error('Qoder video generation is unavailable.')
             }
             exec.signal.throwIfAborted()
-            const inputReference = await resolveInputReference(mode, args.media, fs, exec.signal)
+            const cwd = (exec.agent?.session as { header?: { cwd?: string } } | undefined)?.header?.cwd
+            const inputReference = await resolveInputReference(mode, args.media, fs, exec.signal, cwd)
             const sessionId = exec.agent?.session.id
             const hostRun = sessionId === undefined ? undefined : options.captureHostRun?.(sessionId)
             exec.signal.throwIfAborted()
@@ -469,9 +476,25 @@ export function bindQoderVideoTools(ctx: Context, options: QoderVideoToolsOption
             }
             const sessionId = exec.agent?.session.id
             exec.signal.throwIfAborted()
-            let task = await transport.getVideoTask(taskId, exec.signal, sessionId)
-            if (args.wait === true && task.status !== 'completed' && task.status !== 'failed') {
-              task = await pollUntilSettled(transport, taskId, sessionId, exec.signal, task.status)
+            let task: QoderVideoTaskInfo
+            try {
+              task = await transport.getVideoTask(taskId, exec.signal, sessionId)
+              if (args.wait === true && task.status !== 'completed' && task.status !== 'failed') {
+                task = await pollUntilSettled(transport, taskId, sessionId, exec.signal, task.status)
+              }
+            } catch (error) {
+              if (exec.signal.aborted) {
+                throw new QoderLlmError(
+                  `Waiting for video task was cancelled (video_id=${taskId}). Do not call VideoGen again; retry with VideoGenRetrieve using video_id=${taskId}.`,
+                  'ABORTED',
+                  { cause: error },
+                )
+              }
+              throw new QoderLlmError(
+                `Failed while checking video task (video_id=${taskId}). Do not call VideoGen again; retry with VideoGenRetrieve using video_id=${taskId}.`,
+                'PROVIDER_ERROR',
+                { cause: error },
+              )
             }
             if (task.status === 'failed') {
               return {

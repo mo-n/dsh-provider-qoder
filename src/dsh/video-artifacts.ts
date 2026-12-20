@@ -46,21 +46,25 @@ export async function saveVideoArtifact(
   video: QoderVideoDownloadResult,
   signal: AbortSignal,
 ): Promise<{ path: string; attachment: FileAttachmentRef }> {
-  signal.throwIfAborted()
-  const fileName = videoArtifactName(name, video.mediaType)
-  let attachment: FileAttachmentRef
-  if (typeof attachments.saveFileStream === 'function') {
-    attachment = await attachments.saveFileStream({ data: video.stream, name: fileName, signal })
-  } else if (typeof attachments.saveFile === 'function') {
-    const data = await collectBounded(video.stream, signal)
-    attachment = await attachments.saveFile({ data, name: fileName })
-  } else {
-    throw new Error('Host attachment store does not support saving video files.')
+  try {
+    signal.throwIfAborted()
+    const fileName = videoArtifactName(name, video.mediaType)
+    let attachment: FileAttachmentRef
+    if (typeof attachments.saveFileStream === 'function') {
+      attachment = await attachments.saveFileStream({ data: video.stream, name: fileName, signal })
+    } else if (typeof attachments.saveFile === 'function') {
+      const data = await collectBounded(video.stream, signal)
+      attachment = await attachments.saveFile({ data, name: fileName })
+    } else {
+      throw new Error('Host attachment store does not support saving video files.')
+    }
+    const hostPath = attachments.fileHostPath(attachment)
+    const path = hostPath === undefined ? undefined : fs.processPathFromHostPath(hostPath)
+    if (!path || (!isAbsolute(path) && !win32.isAbsolute(path))) {
+      throw new Error(`Generated video was saved as attachment ${attachment.attachmentId} (${attachment.name}), but the host cannot expose a readable absolute path.`)
+    }
+    return { path, attachment }
+  } finally {
+    await video.close?.()
   }
-  const hostPath = attachments.fileHostPath(attachment)
-  const path = hostPath === undefined ? undefined : fs.processPathFromHostPath(hostPath)
-  if (!path || (!isAbsolute(path) && !win32.isAbsolute(path))) {
-    throw new Error(`Generated video was saved as attachment ${attachment.attachmentId} (${attachment.name}), but the host cannot expose a readable absolute path.`)
-  }
-  return { path, attachment }
 }

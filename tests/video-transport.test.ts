@@ -392,3 +392,104 @@ test('DefaultQoderTransport integrates video submission via center upload and in
   })
   assert.match((capturedInners[1].input_reference as { image_url: string }).image_url, /^data:image\/png;base64,/)
 })
+
+test('submitVideo preserves hosted turn business identity, downloadVideo close releases unstarted streams, getVideoTask redacts error URLs, and upload 401 refreshes lease', async () => {
+  const { qoderTurnTracker } = await import('../src/qoder/transport/wire/prepare.ts')
+  const hostRun = { id: 'hosted-video-run' }
+  const chatTurn = qoderTurnTracker.resolveTurnIdentity(
+    JSON.stringify(['global', creds.userID, 'sess-hosted']),
+    [{ role: 'user', content: 'start turn' }],
+    'conversation',
+    '00000000-0000-4000-8000-000000000001',
+    'cmodel',
+    hostRun,
+  )
+  let videoBusinessId = ''
+  await submitVideo(
+    { mode: 'text_to_video', prompt: 'video in same turn', sessionId: 'sess-hosted', hostRun },
+    deps(async (_input, init) => {
+      const outer = decodeBody(init?.body)
+      const inner = JSON.parse(String(outer.payload)) as { metadata: { business: { id: string; model_key: string } } }
+      videoBusinessId = inner.metadata.business.id
+      assert.equal(inner.metadata.business.model_key, qoderDefaultVideoModel)
+      return Response.json({ id: 'vt-hosted' })
+    }),
+  )
+  const nextChatTurn = qoderTurnTracker.resolveTurnIdentity(
+    JSON.stringify(['global', creds.userID, 'sess-hosted']),
+    [{ role: 'user', content: 'start turn' }],
+    'conversation',
+    '00000000-0000-4000-8000-000000000002',
+    'cmodel',
+    hostRun,
+  )
+  assert.equal(videoBusinessId, chatTurn.businessId)
+  assert.equal(nextChatTurn.businessId, chatTurn.businessId)
+
+  let bodyCancelled = false
+  const rawBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(mp4Bytes(8))
+    },
+    cancel() {
+      bodyCancelled = true
+    },
+  })
+  const dl = await downloadVideo('https://cdn.example/unstarted.mp4', deps(async () => {
+    throw new Error('must not call api fetch')
+  }, {
+    resolveDownloadAddresses: async () => ['93.184.216.34'],
+    download: async () => new Response(rawBody, { headers: { 'content-type': 'video/mp4' } }),
+  }))
+  assert.equal(rawBody.locked, true)
+  assert.ok(dl.close)
+  await dl.close()
+  await dl.close()
+  assert.equal(rawBody.locked, false)
+  assert.equal(bodyCancelled, true)
+
+  const redacted = await getVideoTask('task-redact', deps(async () => Response.json({
+    task_id: 'task-redact',
+    status: 'failed',
+    error: {
+      code: 'err https://cdn.example/secret?sig=abc',
+      message: 'rejected https://cdn.example/out.mp4?token=xyz and data:image/png;base64,AAA',
+    },
+  })))
+  assert.equal(redacted.error?.code, 'err [redacted-url]')
+  assert.equal(redacted.error?.message, 'rejected [redacted-url] and [redacted-data-url]')
+
+  let tokenExchanges = 0
+  let uploadCalls = 0
+  const uploadedUrls: string[] = []
+  const transport = createQoderTransport({
+    region: 'global',
+    resolvePat: async () => 'pt-video-401',
+    resolveMachineId: () => 'machine-video-401',
+    fetch: (async (input, init) => {
+      const url = String(input)
+      if (url.includes('/jobToken/exchange')) return Response.json({ token: `jt-${++tokenExchanges}`, expires_in: 3600 })
+      if (url.includes('/userinfo')) return Response.json({ id: 'user-video-401' })
+      if (url.includes('/image/upload')) {
+        uploadCalls++
+        return uploadCalls === 1
+          ? new Response('', { status: 401 })
+          : Response.json({ result: { oss_url: 'https://oss.qoder.sh/refreshed.png' } })
+      }
+      if (url.includes('/videos')) {
+        const inner = JSON.parse(String(decodeBody(init?.body).payload)) as { input_reference?: { image_url?: string } }
+        uploadedUrls.push(inner.input_reference?.image_url ?? '')
+        return Response.json({ id: 'vt-refreshed' })
+      }
+      throw new Error(`unexpected URL: ${url}`)
+    }) as typeof fetch,
+  })
+  await transport.submitVideo!({
+    mode: 'first_frame_to_video',
+    prompt: 'Refresh lease on center 401',
+    inputReference: { role: 'first_frame', kind: 'bytes', data: new Uint8Array([...pngBytes, 9]), mediaType: 'image/png' },
+  })
+  assert.equal(uploadCalls, 2)
+  assert.equal(tokenExchanges, 2)
+  assert.deepEqual(uploadedUrls, ['https://oss.qoder.sh/refreshed.png'])
+})

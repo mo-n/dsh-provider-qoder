@@ -282,13 +282,18 @@ export class DefaultQoderTransport implements QoderTransport {
   private async videoToolDependencies(signal?: AbortSignal, hostRun?: QoderHostRun): Promise<VideoToolDependencies> {
     const lease = await this.lease(signal)
     const endpointRoute = this.resolveInferenceRoute(hostRun)
+    const rememberLease = async (nextSignal?: AbortSignal, rejectedToken?: string) => {
+      const credentials = await lease.resolve(nextSignal, rejectedToken)
+      this.credentialLeases.set(credentials, lease)
+      return credentials
+    }
     return {
       fetch: this.fetchImpl,
       region: this.region,
       logger: this.logger,
       endpointRoute,
-      resolveCredentials: nextSignal => lease.resolve(nextSignal),
-      refreshCredentials: (rejected, nextSignal) => lease.resolve(nextSignal, rejected.authToken),
+      resolveCredentials: nextSignal => rememberLease(nextSignal),
+      refreshCredentials: (rejected, nextSignal) => rememberLease(nextSignal, rejected.authToken),
       publishInputImage: (data, mediaType, credentials, nextSignal) => this.imageUploader.resolveImageUrl({
         attachment: { attachmentId: 'video-ref' as never, mediaType: mediaType as never, bytes: data.byteLength, width: 0, height: 0 },
         variantId: '' as never,
