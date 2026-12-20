@@ -72,12 +72,14 @@ export class DefaultQoderTransport implements QoderTransport {
   private readonly onQueueUpdate: QoderTransportOptions['onQueueUpdate']
   private readonly onModelRefusal: QoderTransportOptions['onModelRefusal']
   private readonly captureQueueLeaseOwner: QoderTransportOptions['captureQueueLeaseOwner']
+  private readonly consumePostCompact: QoderTransportOptions['consumePostCompact']
 
   constructor(options: QoderTransportOptions) {
     this.modelQueueMaxWaitMs = options.modelQueueMaxWaitMs
     this.onQueueUpdate = options.onQueueUpdate
     this.onModelRefusal = options.onModelRefusal
     this.captureQueueLeaseOwner = options.captureQueueLeaseOwner
+    this.consumePostCompact = options.consumePostCompact
     this.region = options.region
     this.requestCompression = options.requestCompression ?? defaultRequestCompression
     this.requestCompressionMinChars = options.requestCompressionMinChars ?? defaultRequestCompressionMinChars
@@ -329,6 +331,22 @@ export class DefaultQoderTransport implements QoderTransport {
     })
     // Image publication may have refreshed a rejected job token.
     const chatCredentials = await lease.resolve(options.signal)
+    if (options.signal?.aborted) throw aborted('Request was aborted prior to generation.')
+    const sessionId = options.purpose === undefined && options.sessionId !== undefined
+      ? String(options.sessionId)
+      : undefined
+    const consumePostCompact = this.consumePostCompact
+    let reselectResolved = false
+    let reselectValue: 'post_compact' | undefined
+    const reselectModelPool = sessionId !== undefined && consumePostCompact !== undefined
+      ? (): 'post_compact' | undefined => {
+          if (!reselectResolved) {
+            reselectResolved = true
+            reselectValue = consumePostCompact(sessionId) ? 'post_compact' : undefined
+          }
+          return reselectValue
+        }
+      : undefined
     const inferenceRoute = this.resolveInferenceRoute(queueOwner?.run)
     const stream = this.modelTransport === 'legacy' ? streamQoderChat : streamModelServerChat
     yield* stream(options, model, chatCredentials, messages, {
@@ -336,6 +354,7 @@ export class DefaultQoderTransport implements QoderTransport {
       logger: this.logger,
       region: this.region,
       inferenceRoute,
+      reselectModelPool,
       requestCompression: this.requestCompression,
       requestCompressionMinChars: this.requestCompressionMinChars,
       requestCompressionLevel: this.requestCompressionLevel,

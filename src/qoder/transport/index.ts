@@ -43,6 +43,8 @@ export interface QoderTransportOptions extends QoderMachineIdentityResolvers {
   onModelRefusal?: (sessionId: string, run?: QoderHostRun) => void
   /** Capture the current host run before I/O; reject late leases after its boundary closes. */
   captureQueueLeaseOwner?: (sessionId: string) => QoderQueueOwner | undefined
+  /** Consume a one-shot post-compaction marker so the next main inference reselects a model pool. */
+  consumePostCompact?: (sessionId: string) => boolean
 
   requestCompression?: boolean
   requestCompressionMinChars?: number

@@ -12,7 +12,7 @@ import { readModelErrorBody } from './request.ts'
 import { type QoderLogger } from './logging.ts'
 import { prepareQoderRequest, type PreparedQoderRequest } from './wire/prepare.ts'
 import { parseModelServerSse } from './wire/model-server-sse.ts'
-import { qoderClientType, qoderModelClientHeaders } from './wire/client-identity.ts'
+import { qoderClientType, qoderModelClientHeaders, qoderReselectModelPoolHeader, type QoderModelPoolReselectReason } from './wire/client-identity.ts'
 import type { QoderCredentials } from './wire/credentials.ts'
 import type { QoderWireMessage } from './wire/model-types.ts'
 
@@ -20,6 +20,7 @@ export interface QoderModelServerDependencies {
   fetch: typeof fetch
   logger?: QoderLogger
   region: QoderRegion
+  reselectModelPool?: QoderModelPoolReselectReason | (() => QoderModelPoolReselectReason | undefined)
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
@@ -117,8 +118,15 @@ export async function* streamModelServerChat(
             headerTimer = setTimeout(() => { headerTimedOut = true; controller.abort('response header timeout') }, dependencies.responseHeaderTimeoutMs)
             try {
               dependencies.hostRun?.assertDispatchAllowed?.()
+              controller.signal.throwIfAborted()
+              const reselect = typeof dependencies.reselectModelPool === 'function'
+                ? dependencies.reselectModelPool()
+                : dependencies.reselectModelPool
+              const dispatchHeaders = reselect === undefined
+                ? headers
+                : { ...headers, [qoderReselectModelPoolHeader]: reselect }
               const pending = dependencies.fetch(getQoderModelServerUrl(dependencies.region), {
-                method: 'POST', headers, body: wireBody, signal: controller.signal,
+                method: 'POST', headers: dispatchHeaders, body: wireBody, signal: controller.signal,
               })
               dependencies.onBusinessRequest?.({ business: request.business, sessionId: request.sessionId, modelKey: request.modelKey, credentials: activeCredentials })
               return await pending

@@ -23,6 +23,7 @@ import type { QoderDiscoveredEndpoint, QoderEndpointRoute } from './endpoint-dis
 import { readModelErrorBody } from './request.ts'
 import { redactLogValue, type QoderLogger } from './logging.ts'
 import { buildAuthHeaders, type CosyCredentials } from './wire/cosy.ts'
+import { qoderReselectModelPoolHeader, type QoderModelPoolReselectReason } from './wire/client-identity.ts'
 import { qoderEncodeBodyBytes } from './wire/encoding.ts'
 import { prepareQoderRequest } from './wire/prepare.ts'
 import { encodeQoderRequest } from './wire/serialize.ts'
@@ -37,6 +38,7 @@ export interface QoderChatDependencies {
   logger?: QoderLogger
   region: QoderRegion
   inferenceRoute?: QoderInferenceRoute
+  reselectModelPool?: QoderModelPoolReselectReason | (() => QoderModelPoolReselectReason | undefined)
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
@@ -190,10 +192,17 @@ async function* streamAttempt(
           }, dependencies.responseHeaderTimeoutMs)
           try {
             dependencies.hostRun?.assertDispatchAllowed?.()
+            requestController.signal.throwIfAborted()
+            const reselect = typeof dependencies.reselectModelPool === 'function'
+              ? dependencies.reselectModelPool()
+              : dependencies.reselectModelPool
+            const dispatchHeaders = reselect === undefined
+              ? headers
+              : { ...headers, [qoderReselectModelPoolHeader]: reselect }
             dispatched = true
             gotHttpStatus = false
             const pending = dependencies.fetch(chatUrl, {
-              method: 'POST', headers, body: wireBody, signal: requestController.signal,
+              method: 'POST', headers: dispatchHeaders, body: wireBody, signal: requestController.signal,
               ...endpoint !== undefined || route?.rejectRedirects ? { redirect: 'error' } : {},
             })
             dependencies.onBusinessRequest?.({ business: request.business, sessionId: request.session_id, modelKey: request.model_config.key, credentials: activeCredentials })

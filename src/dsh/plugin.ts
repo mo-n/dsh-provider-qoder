@@ -4,6 +4,7 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { QoderQueueLeases, bindQoderQueueLeases } from './queue-leases.ts'
+import { QoderPostCompactState, bindQoderPostCompact } from './post-compact.ts'
 import { QoderQueueStatusStore } from './queue-status.ts'
 import { QoderModelRefusals } from './model-refusals.ts'
 import { bindQoderImageTools } from './image-tools.ts'
@@ -48,12 +49,14 @@ type QoderLogger = NonNullable<QoderTransportOptions['logger']>
 
 export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void {
   const leases = new QoderQueueLeases()
+  const postCompact = new QoderPostCompactState()
   const queueStatus = new QoderQueueStatusStore()
   const modelRefusals = new QoderModelRefusals()
   let disposed = false
   let authorization: QoderBrowserAuthorizationManager
   ctx.effect(() => async () => {
     disposed = true
+    postCompact.dispose()
     modelRefusals.dispose()
     queueStatus.dispose()
     // Cordis disposes separate effects concurrently. Preserve captured browser
@@ -61,6 +64,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     try { await leases.dispose() } finally { await authorization?.dispose() }
   }, 'provider-qoder: run and authorization lifecycle')
   bindQoderQueueLeases(ctx, leases)
+  bindQoderPostCompact(ctx, postCompact)
   ctx.on('session/event', (session, event) => {
     if (event.type === 'turn/start') modelRefusals.clear(session.id)
   })
@@ -95,6 +99,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
       modelRefusals.report(sessionId)
     },
     captureQueueLeaseOwner: leases.capture,
+    consumePostCompact: sessionId => postCompact.consume(sessionId),
   })
   const resolveConfig = () => {
     const value = current()
