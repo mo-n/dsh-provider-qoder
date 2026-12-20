@@ -253,12 +253,13 @@ export function pinnedDownload(url: string, init: RequestInit, addresses: readon
   const attempt = (address: string): Promise<Response> => new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return }
     let responded = false
+    const accept = new Headers(init.headers).get('accept') ?? 'image/*'
     const request = requestImpl(url, {
       method: 'GET',
       // Do not reuse a socket opened under another caller's DNS policy.
       agent: false,
       signal: signal ?? undefined,
-      headers: { Accept: 'image/*', 'Accept-Encoding': 'identity' },
+      headers: { Accept: accept, 'Accept-Encoding': 'identity' },
       lookup: (_hostname, options, callback) => {
         // Node may ask for all addresses for automatic family selection.
         if (options.all) callback(null, [{ address, family: isIP(address) }])

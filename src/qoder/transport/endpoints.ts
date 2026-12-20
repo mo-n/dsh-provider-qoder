@@ -105,6 +105,21 @@ export function getQoderImageToolUrl(
   return `${originRoot(resolveQoderEndpoints(region).baseUrl, origin)}/algo/api/v2/service/pro/${kind}?Encode=1`
 }
 
+export function getQoderVideoSubmitUrl(
+  region: QoderRegion = 'global',
+  origin?: string,
+): string {
+  return `${originRoot(resolveQoderEndpoints(region).baseUrl, origin)}/algo/api/v2/service/pro/videos?Encode=1`
+}
+
+export function getQoderVideoStatusUrl(
+  region: QoderRegion,
+  taskId: string,
+  origin?: string,
+): string {
+  return `${originRoot(resolveQoderEndpoints(region).baseUrl, origin)}/algo/api/v2/service/pro/videos/${encodeURIComponent(taskId)}`
+}
+
 export function getQoderExchangeUrl(region: QoderRegion = 'global', origin?: string): string {
   const { openApiUrl } = resolveQoderEndpoints(region)
   return `${originRoot(openApiUrl, origin)}/api/v1/jobToken/exchange`

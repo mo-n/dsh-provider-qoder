@@ -8,6 +8,7 @@ import { QoderPostCompactState, bindQoderPostCompact } from './post-compact.ts'
 import { QoderQueueStatusStore } from './queue-status.ts'
 import { QoderModelRefusals } from './model-refusals.ts'
 import { bindQoderImageTools } from './image-tools.ts'
+import { bindQoderVideoTools } from './video-tools.ts'
 import type { Context, FiberState } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-attachment'
@@ -78,6 +79,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     webSearchMode: config.webSearchMode ?? QODER_SETTING_DEFAULTS.webSearchMode,
     imageSearchEnabled: config.imageSearchEnabled ?? QODER_SETTING_DEFAULTS.imageSearchEnabled,
     imageGenEnabled: config.imageGenEnabled ?? QODER_SETTING_DEFAULTS.imageGenEnabled,
+    videoGenEnabled: config.videoGenEnabled ?? QODER_SETTING_DEFAULTS.videoGenEnabled,
   }
 
   let current = (): QoderConfig => baseConfig
@@ -113,6 +115,12 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     resolveTransport: () => runtime.transport,
     getImageSearchEnabled: () => current().imageSearchEnabled ?? QODER_SETTING_DEFAULTS.imageSearchEnabled,
     getImageGenEnabled: () => current().imageGenEnabled ?? QODER_SETTING_DEFAULTS.imageGenEnabled,
+    captureHostRun: sessionId => leases.capture(sessionId)?.run,
+  })
+  const videoTools = bindQoderVideoTools(ctx, {
+    logger,
+    resolveTransport: () => runtime.transport,
+    getVideoGenEnabled: () => current().videoGenEnabled ?? QODER_SETTING_DEFAULTS.videoGenEnabled,
     captureHostRun: sessionId => leases.capture(sessionId)?.run,
   })
   const authorizationTransports = new Map<
@@ -194,6 +202,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
       adapter.replaceModels(next.models)
       registration.replace([providerQoder])
       imageTools.refresh()
+      videoTools.refresh()
     })
   }
 

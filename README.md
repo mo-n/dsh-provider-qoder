@@ -22,7 +22,7 @@ Use your Qoder subscription in DeepSeek Harness (DSH).
 - Support for Qoder model queues with visible waiting progress.
 - Integrated Qoder web search.
 - Register Qoder's monthly usage percentage with dsh-pet when its balance API is available.
-- Multimodal input, image generation, and image search.
+- Multimodal input, image generation, image search, and video generation.
 - Switch between the model's available context tiers during a conversation.
 
 > [!NOTE]

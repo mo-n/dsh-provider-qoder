@@ -71,6 +71,7 @@ export const Config: z<Config> = z.object({
   webSearchMode: z.union(['auto', 'always', 'disabled'] as const).default(QODER_SETTING_DEFAULTS.webSearchMode),
   imageSearchEnabled: z.boolean().default(QODER_SETTING_DEFAULTS.imageSearchEnabled),
   imageGenEnabled: z.boolean().default(QODER_SETTING_DEFAULTS.imageGenEnabled),
+  videoGenEnabled: z.boolean().default(QODER_SETTING_DEFAULTS.videoGenEnabled),
   showModelRates: z.boolean().default(QODER_SETTING_DEFAULTS.showModelRates)
     .description('Display billing rates and promotion tags in model options; false hides them'),
   showContextSelect: z.boolean().default(QODER_SETTING_DEFAULTS.showContextSelect)

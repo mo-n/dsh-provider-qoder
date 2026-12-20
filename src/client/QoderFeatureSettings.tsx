@@ -17,6 +17,7 @@ export const FEATURE_TOGGLES: readonly {
 }[] = [
   { key: 'imageSearchEnabled', label: 'imageSearchLabel', hint: 'imageSearchHint' },
   { key: 'imageGenEnabled', label: 'imageGenLabel', hint: 'imageGenHint' },
+  { key: 'videoGenEnabled', label: 'videoGenLabel', hint: 'videoGenHint' },
   { key: 'showContextSelect', label: 'contextSelectSettingLabel', hint: 'contextSelectSettingHint' },
 ]
 

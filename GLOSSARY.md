@@ -149,6 +149,18 @@ _Avoid_: Qoder web search, image generation
 The subscription capability that creates a new raster image from a text prompt and returns a generated image for delivery.
 _Avoid_: Qoder image publication, image reading
 
+**Qoder video generation**:
+The asynchronous subscription capability that submits a video task from a text prompt—optionally guided by a first-frame or reference image—and delivers the completed video artifact.
+_Avoid_: synchronous video call, Qoder image generation, arbitrary video upload
+
+**Qoder video task**:
+An upstream asynchronous video generation job identified by its task ID, progressing through queued, in-progress, completed, or failed states; once submitted it cannot be cancelled and may consume subscriber Credits.
+_Avoid_: model queue lease, background shell task
+
+**Qoder video retrieval**:
+The read-and-delivery operation that queries a Qoder video task by task ID and, once completed, downloads and persists the generated video bytes as a durable DSH attachment.
+_Avoid_: video resubmission, signed URL passthrough
+
 **Qoder search route**:
 The center-hosted API path providing structured web search results.
 _Avoid_: unifiedSearch, search proxy
@@ -168,7 +180,7 @@ The temporary service-side permission associated with a model and Qoder agent ru
 _Avoid_: Qoder job token, subscriber Credits, local concurrency slot
 
 **Qoder transport**:
-The provider-side capability owning all communication with Qoder, including authentication, model discovery, subscriber account reads, model requests, image publication, web search, image search, and image generation. It does not own agent tools or workspace operations.
+The provider-side capability owning all communication with Qoder, including authentication, model discovery, subscriber account reads, model requests, image publication, web search, image search, image generation, and video generation. It does not own agent tools or workspace operations.
 _Avoid_: generic HTTP client, Qoder agent, Qoder Agent SDK
 
 **Qoder settings RPC**:

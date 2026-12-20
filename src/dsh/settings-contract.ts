@@ -12,6 +12,7 @@ export interface QoderClientSettings {
   webSearchMode?: QoderWebSearchMode
   imageSearchEnabled?: boolean
   imageGenEnabled?: boolean
+  videoGenEnabled?: boolean
   showModelRates?: boolean
   showContextSelect?: boolean
 }
@@ -21,6 +22,7 @@ export const QODER_SETTING_DEFAULTS: Readonly<Required<QoderClientSettings>> = {
   webSearchMode: 'auto',
   imageSearchEnabled: true,
   imageGenEnabled: true,
+  videoGenEnabled: true,
   showModelRates: true,
   showContextSelect: true,
 }
