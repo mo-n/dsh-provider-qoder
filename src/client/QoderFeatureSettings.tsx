@@ -33,7 +33,7 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
   const [failed, setFailed] = useState<QoderCredentialCopy | undefined>(undefined)
 
   const optimisticRef = useRef<FeatureValueMap>({})
-  const committedRef = useRef(new Map<FeatureKey, QoderModelSettingsSnapshot>())
+  const committedRef = useRef(new Map<FeatureKey, { value: FeatureValueMap[FeatureKey]; baseSnapshot: QoderModelSettingsSnapshot }>())
   const queuedRef = useRef(new Map<FeatureKey, FeatureValueMap[FeatureKey]>())
   const inFlightRef = useRef<{ key: FeatureKey; value: FeatureValueMap[FeatureKey] } | undefined>(undefined)
   const failedKeyRef = useRef<FeatureKey | undefined>(undefined)
@@ -47,8 +47,8 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
   }, [])
 
   // Clear committed optimistic overrides once a newer host snapshot arrives.
-  committedRef.current.forEach((baseSnapshot, key) => {
-    if (snapshot !== baseSnapshot && !queuedRef.current.has(key) && inFlightRef.current?.key !== key) {
+  committedRef.current.forEach((entry, key) => {
+    if (snapshot !== entry.baseSnapshot && !queuedRef.current.has(key) && inFlightRef.current?.key !== key) {
       committedRef.current.delete(key)
       delete optimisticRef.current[key]
     }
@@ -90,7 +90,7 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
           if (snapshotRef.current !== baseSnapshot) {
             delete optimisticRef.current[key]
           } else {
-            committedRef.current.set(key, baseSnapshot)
+            committedRef.current.set(key, { value, baseSnapshot })
           }
           if (mounted.current) {
             setOptimistic({ ...optimisticRef.current })
@@ -109,14 +109,19 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
 
   const enqueue = <K extends FeatureKey>(key: K, value: NonNullable<QoderClientSettings[K]>): void => {
     if (!canEdit) return
-    const baseline = snapshotRef.current.value?.[key] ?? QODER_SETTING_DEFAULTS[key]
-    committedRef.current.delete(key)
+    const committed = committedRef.current.get(key)
+    const baseline = committed !== undefined ? committed.value : (snapshotRef.current.value?.[key] ?? QODER_SETTING_DEFAULTS[key])
     if (inFlightRef.current?.key !== key && value === baseline) {
       queuedRef.current.delete(key)
-      delete optimisticRef.current[key]
+      if (committed === undefined) {
+        delete optimisticRef.current[key]
+      } else {
+        optimisticRef.current = { ...optimisticRef.current, [key]: committed.value }
+      }
       setOptimistic({ ...optimisticRef.current })
       return
     }
+    committedRef.current.delete(key)
     optimisticRef.current = { ...optimisticRef.current, [key]: value }
     queuedRef.current.set(key, value)
     setOptimistic({ ...optimisticRef.current })

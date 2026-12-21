@@ -156,6 +156,15 @@ test('feature writes apply optimistically, serialize in background, cancel rever
   await ui.settle()
   assert.doesNotMatch(ui.text(), /Failed to save/)
 
+  // Reverting a committed key before the host snapshot advances must still persist the reversal.
+  ;(ui.controls()[2].props.onChange as (enabled: boolean) => void)(true)
+  await ui.settle()
+  assert.equal(resolvers.length, 4)
+  assert.deepEqual([resolvers[3].key, resolvers[3].value], [secondKey, true])
+  assert.equal(ui.controls()[2].props.checked, true)
+  resolvers[3].resolve(true)
+  await ui.settle()
+
   // Once a newer host snapshot arrives, the authoritative snapshot value wins.
   ui.update({ value: { [secondKey]: false } })
   assert.equal(ui.controls()[2].props.checked, false)

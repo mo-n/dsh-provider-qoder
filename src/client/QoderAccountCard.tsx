@@ -299,25 +299,26 @@ function RegionAccountCard({ operations, t, activeLocale, modelSnapshot }: Qoder
             {t('modelsEnabled', { count: currentModels.filter(model => model.enabled !== false).length })}
           </span>
         </summary>
-        {modelsOpen ? (
-          <div className={css.customizedBody}>
-            {modelSnapshot.status === 'loading'
-              ? <p className={css.hint}>{t('modelsLoading')}</p>
-              : modelSnapshot.status === 'unavailable'
-                ? <p className={css.error}>{t('modelsUnavailable')}</p>
-                : (
-                  <QoderModelCatalog
-                    region={currentRegion}
-                    operations={operations}
-                    models={currentModels}
-                    disabled={!canModifyModels}
-                    fetchDisabled={!configured}
-                    hideTitle
-                    t={t}
-                  />
-                )}
-          </div>
-        ) : null}
+        <div className={css.customizedBody} hidden={!modelsOpen}>
+          {modelSnapshot.status === 'ready'
+            ? (
+              <QoderModelCatalog
+                region={currentRegion}
+                operations={operations}
+                models={currentModels}
+                disabled={!canModifyModels}
+                fetchDisabled={!configured}
+                hideTitle
+                hidden={!modelsOpen}
+                t={t}
+              />
+            )
+            : modelsOpen
+              ? modelSnapshot.status === 'loading'
+                ? <p className={css.hint}>{t('modelsLoading')}</p>
+                : <p className={css.error}>{t('modelsUnavailable')}</p>
+              : null}
+        </div>
       </details>
     )
   }
