@@ -53,6 +53,11 @@ test('a late acknowledgement cannot replace newer settings or a disposed region'
   pending.resolve({ ok: true, value: [] })
   await refreshing
   assert.deepEqual(editor.getSnapshot().models, [latest])
+  let notifications = 0
+  const unsub = editor.subscribe(() => { notifications++ })
+  editor.replaceModels([{ ...latest }])
+  assert.equal(notifications, 0)
+  unsub()
   editor.dispose()
   editor.replaceModels([])
   assert.deepEqual(editor.getSnapshot().models, [latest])

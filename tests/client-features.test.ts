@@ -105,29 +105,71 @@ test('search mode menu opens, dismisses and keeps the current selection without 
   assert.deepEqual(writes, [])
 })
 
-test('feature writes serialize, retain the published snapshot and show rejected saves', async () => {
-  let finish!: (accepted: boolean) => void
-  const writes: unknown[] = []
-  const ui = await mountFeatures((...args) => { writes.push(args); return new Promise(resolve => { finish = resolve }) })
-  const toggles = ui.controls().slice(1)
+test('feature writes apply optimistically, serialize in background, cancel reverted toggles, and roll back only rejected keys', async () => {
+  const resolvers: Array<{ key: string; value: unknown; resolve: (ok: boolean) => void }> = []
+  const ui = await mountFeatures((key, value) => new Promise(resolve => {
+    resolvers.push({ key, value, resolve: ok => resolve(ok) })
+  }))
   const firstKey = ui.toggles[0].key
-  ;(toggles[0].props.onChange as (enabled: boolean) => void)(false)
-  ;(toggles[1].props.onChange as (enabled: boolean) => void)(false)
+  const secondKey = ui.toggles[1].key
+  const thirdKey = ui.toggles[2].key
+
+  // Rapidly toggle two switches: both update immediately and stay interactive.
+  ;(ui.controls()[1].props.onChange as (enabled: boolean) => void)(false)
+  ;(ui.controls()[2].props.onChange as (enabled: boolean) => void)(false)
   await ui.settle()
-  assert.deepEqual(writes, [[firstKey, false]])
-  assert.ok(ui.controls().every(node => node.props.disabled === true))
-  assert.equal(ui.controls()[1].props.checked, QODER_SETTING_DEFAULTS[firstKey])
-  finish(false)
-  await ui.settle()
-  assert.match(ui.text(), /Failed to save the feature setting/)
+  assert.equal(ui.controls()[1].props.checked, false)
+  assert.equal(ui.controls()[2].props.checked, false)
   assert.ok(ui.controls().every(node => node.props.disabled === false))
-  for (const [index, toggle] of ui.toggles.slice(1).entries()) {
-    ;(ui.controls()[index + 2].props.onChange as (enabled: boolean) => void)(false)
-    finish(true)
-    await ui.settle()
-    assert.deepEqual(writes[index + 1], [toggle.key, false])
-    assert.doesNotMatch(ui.text(), /Failed to save/)
-  }
+  // Writes remain strictly serialized: only the first write is in flight.
+  assert.equal(resolvers.length, 1)
+  assert.deepEqual([resolvers[0].key, resolvers[0].value], [firstKey, false])
+
+  // Toggling a queued switch back to its baseline before dispatch cancels the redundant write.
+  ;(ui.controls()[3].props.onChange as (enabled: boolean) => void)(false)
+  ;(ui.controls()[3].props.onChange as (enabled: boolean) => void)(Boolean(QODER_SETTING_DEFAULTS[thirdKey]))
+  await ui.settle()
+  assert.equal(ui.controls()[3].props.checked, QODER_SETTING_DEFAULTS[thirdKey])
+
+  // Rejecting the first write rolls back only that switch and does not block the queued second write.
+  resolvers[0].resolve(false)
+  await ui.settle()
+  assert.equal(ui.controls()[1].props.checked, QODER_SETTING_DEFAULTS[firstKey])
+  assert.equal(ui.controls()[2].props.checked, false)
+  assert.match(ui.text(), /Failed to save the feature setting/)
+  assert.equal(resolvers.length, 2)
+  assert.deepEqual([resolvers[1].key, resolvers[1].value], [secondKey, false])
+
+  // Accepting the second write keeps its optimistic value and must not clear the first key's failure notice.
+  resolvers[1].resolve(true)
+  await ui.settle()
+  assert.equal(ui.controls()[2].props.checked, false)
+  assert.match(ui.text(), /Failed to save the feature setting/)
+  assert.equal(resolvers.length, 2, 'reverted queued toggle must not send a redundant write')
+
+  // Retrying the failed key clears its failure notice once accepted.
+  ;(ui.controls()[1].props.onChange as (enabled: boolean) => void)(false)
+  await ui.settle()
+  assert.equal(resolvers.length, 3)
+  assert.doesNotMatch(ui.text(), /Failed to save/)
+  resolvers[2].resolve(true)
+  await ui.settle()
+  assert.doesNotMatch(ui.text(), /Failed to save/)
+
+  // Reverting a committed key before the host snapshot advances must still persist the reversal.
+  ;(ui.controls()[2].props.onChange as (enabled: boolean) => void)(true)
+  await ui.settle()
+  assert.equal(resolvers.length, 4)
+  assert.deepEqual([resolvers[3].key, resolvers[3].value], [secondKey, true])
+  assert.equal(ui.controls()[2].props.checked, true)
+  resolvers[3].resolve(true)
+  await ui.settle()
+
+  // Once a newer host snapshot arrives, the authoritative snapshot value wins.
+  ui.update({ value: { [secondKey]: false } })
+  assert.equal(ui.controls()[2].props.checked, false)
+  ui.update({ value: { [secondKey]: true }, revision: 2 })
+  assert.equal(ui.controls()[2].props.checked, true)
 })
 
 test('search mode writes surface exceptions and can be retried', async () => {

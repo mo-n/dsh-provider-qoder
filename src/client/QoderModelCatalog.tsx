@@ -22,6 +22,7 @@ interface QoderModelCatalogProps extends Pick<QoderCredentialInjected, 't'> {
   disabled: boolean
   fetchDisabled?: boolean
   hideTitle?: boolean
+  hidden?: boolean
 }
 
 /** The key resets directory state whenever the active Qoder service region changes. */
@@ -29,7 +30,7 @@ export function QoderModelCatalog(props: QoderModelCatalogProps) {
   return <RegionModelCatalog key={props.region} {...props} />
 }
 
-function RegionModelCatalog({ operations, models, region, disabled, fetchDisabled, hideTitle, t }: QoderModelCatalogProps) {
+function RegionModelCatalog({ operations, models, region, disabled, fetchDisabled, hideTitle, hidden, t }: QoderModelCatalogProps) {
   const [editor] = useState(() => operations.getCatalogEditor?.(region, models) ?? new QoderModelCatalogEditor(region, models, operations))
   const [openTierModelId, setOpenTierModelId] = useState<string>()
   const snapshot = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
@@ -40,6 +41,7 @@ function RegionModelCatalog({ operations, models, region, disabled, fetchDisable
   useLayoutEffect(() => {
     editor.replaceModels(models)
   }, [editor, models])
+  if (hidden) return null
   const fetching = snapshot.pending === 'discovering' || snapshot.status?.refreshing === true
   const locked = fetching || snapshot.refreshRequested || !snapshot.status
   const failure = snapshot.failure ?? (snapshot.status?.failure === 'save' ? 'modelsUpdateNotSaved'

@@ -257,6 +257,11 @@ test('model catalog separates row actions and details and reflects pending toggl
   await nextTurn()
   assert.equal(checkbox(rows()[1]).props.checked, false)
   assert.equal(checkbox(rows()[1]).props.disabled, false)
+
+  // Hidden rendering skips DOM output while keeping the editor baseline synchronized.
+  cursor = 0
+  assert.equal(render({ ...keyed.props, hidden: true, models: [{ ...tieredModel, contextTier: 'large', contextWindow: 1_000_000 }, { ...singleModel, missingFromCatalog: false }] }), null)
+  assert.equal(find(nameGroup(rows()[1]), 'modelMissing'), undefined)
 })
 
 test('composer renders the host-confirmed tier after remount and keys controls by region, session and model', async () => {

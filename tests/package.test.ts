@@ -745,6 +745,40 @@ test('image feature settings persist independently without changing web search m
   assert.equal(next.imageGenEnabled, false)
 })
 
+test('toggling media feature flags skips redundant LLM adapter re-registration', async () => {
+  const ctx = new Context()
+  await ctx.plugin(LlmRuntime)
+  await ctx.plugin(TestCredentials)
+  await ctx.plugin(MemorySettings).await()
+  const originalRegister = ctx.llm.registerAdapter.bind(ctx.llm)
+  let replaceCount = 0
+  ctx.llm.registerAdapter = ((ids, adapter) => {
+    const handle = originalRegister(ids, adapter)
+    return {
+      ...handle,
+      replace: nextIds => {
+        replaceCount++
+        return handle.replace(nextIds)
+      },
+    }
+  }) as typeof ctx.llm.registerAdapter
+
+  const ns = 'provider-qoder' as SettingsNamespace
+  applyWithSettings(ctx, { region: 'global' })
+  await drain()
+  const baseline = replaceCount
+
+  await ctx.settings.update(ns, { videoGenEnabled: false })
+  await ctx.settings.update(ns, { imageGenEnabled: false })
+  await ctx.settings.update(ns, { imageSearchEnabled: false })
+  await drain()
+  assert.equal(replaceCount, baseline, 'feature-only toggles must not re-register the LLM adapter')
+
+  await ctx.settings.update(ns, { region: 'china' })
+  await drain()
+  assert.ok(replaceCount > baseline, 'region change must re-register the LLM adapter')
+})
+
 test('automatic discovery and settings persistence failures remain advisory', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 })
   let offline = false
