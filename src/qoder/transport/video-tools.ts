@@ -1,7 +1,5 @@
 /** Qoder video submission, status retrieval, and validated streaming download protocols. */
 import { randomUUID } from 'node:crypto'
-import { isIP } from 'node:net'
-import { lookup } from 'node:dns/promises'
 import { QoderLlmError } from '../errors.ts'
 import {
   detectRasterImageMediaType,
@@ -24,13 +22,12 @@ export { detectRasterImageMediaType, maxVideoBytes, maxVideoInputImageBytes, val
 import type { QoderLogger } from './logging.ts'
 import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { getQoderVideoStatusUrl, getQoderVideoSubmitUrl, type QoderRegion } from './endpoints.ts'
-import { pinnedDownload } from './image-tools.ts'
-import { isPublicIpAddress } from './public-ip.ts'
+import { abortableOperation, pinnedDownload, resolvePinnedDownloadTarget, validatePublicUrl } from './pinned-download.ts'
 import { buildAuthHeaders, type CosyCredentials } from './wire/cosy.ts'
 import { qoderEncodeBody } from './wire/encoding.ts'
 import { qoderSessionId, qoderTurnTracker } from './wire/prepare.ts'
 import { qoderIdeVersion } from './wire/client-identity.ts'
-import { defaultMaxErrorBytes, defaultMaxJsonBytes, readLimitedText } from './request.ts'
+import { defaultMaxErrorBytes, defaultMaxJsonBytes, readLimitedText, safeUpstreamCode } from './request.ts'
 import type { QoderBusinessRequest } from './business-finish.ts'
 
 export const qoderDefaultVideoModel = 'wan30'
@@ -70,27 +67,6 @@ function pickFiniteNumber(obj: Obj | undefined, keys: readonly string[]): number
     }
   }
   return undefined
-}
-
-function safeUpstreamCode(raw: string): string | undefined {
-  let value: unknown
-  try { value = JSON.parse(raw) } catch { return undefined }
-  const visit = (candidate: unknown, depth = 0): string | undefined => {
-    if (depth > 4 || candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) return undefined
-    const object = candidate as Record<string, unknown>
-    for (const key of ['code', 'error_code', 'errorCode', 'errCode']) {
-      const field = object[key]
-      const normalized = typeof field === 'number' && Number.isFinite(field) ? String(field)
-        : typeof field === 'string' ? field.trim() : undefined
-      if (normalized && /^-?\d{1,16}$/u.test(normalized) && !/^-?0+$/u.test(normalized)) return normalized
-    }
-    for (const key of ['error', 'details', 'data', 'payload', 'body']) {
-      const nested = visit(object[key], depth + 1)
-      if (nested) return nested
-    }
-    return undefined
-  }
-  return visit(value)
 }
 
 function sanitizeUpstreamErrorText(raw: string, maxLength: number): string {
@@ -135,27 +111,6 @@ export function detectVideoMediaType(bytes: Uint8Array): string | undefined {
   if (b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'AVI ') return 'video/x-msvideo'
   if (b.length >= 4 && b.toString('ascii', 0, 4) === 'OggS') return 'video/ogg'
   return undefined
-}
-
-function validatePublicUrl(raw: string, requireHttps: boolean, label: string): URL {
-  let url: URL
-  try {
-    url = new URL(raw)
-  } catch {
-    throw new Error(`Unsafe ${label} URL`)
-  }
-  const allowedProtocol = requireHttps ? url.protocol === 'https:' : (url.protocol === 'https:' || url.protocol === 'http:')
-  if (!allowedProtocol) throw new Error(`Unsafe ${label} URL`)
-  if (url.username || url.password) throw new Error(`Unsafe ${label} URL`)
-  const hostname = url.hostname.replace(/^\[|\]$/gu, '').replace(/\.+$/u, '')
-  if (!hostname) throw new Error(`Unsafe ${label} URL`)
-  if (isIP(hostname)) {
-    if (!isPublicIpAddress(hostname)) throw new Error(`Unsafe ${label} address`)
-    return url
-  }
-  if (!hostname.includes('.')) throw new Error(`Unsafe ${label} URL`)
-  if (/(?:^|\.)(?:localhost|local|internal|test|invalid)$/iu.test(hostname)) throw new Error(`Unsafe ${label} URL`)
-  return url
 }
 
 function validateInputReference(mode: QoderVideoMode, ref: QoderVideoInputReference | undefined): void {
@@ -227,15 +182,6 @@ export interface VideoToolDependencies extends VideoDownloadDependencies {
   publishInputImage?: (data: Uint8Array, mediaType: string, credentials: CosyCredentials, signal: AbortSignal) => Promise<string>
   submitTimeoutMs?: number
   statusTimeoutMs?: number
-}
-
-function abortableOperation<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason)
-    signal.addEventListener('abort', onAbort, { once: true })
-    operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
-    if (signal.aborted) onAbort()
-  })
 }
 
 function parseTaskStatus(raw: string | undefined): QoderVideoTaskStatus {
@@ -574,27 +520,6 @@ export async function getVideoTask(
   throw new QoderLlmError(`Qoder video status check failed (video_id=${validTaskId}).`, 'PROVIDER_ERROR')
 }
 
-async function resolveDownloadTarget(
-  rawUrl: string,
-  deps: VideoDownloadDependencies,
-  signal: AbortSignal,
-): Promise<{ url: string; addresses: readonly string[] }> {
-  const url = validatePublicUrl(rawUrl, false, 'video')
-  const hostname = url.hostname.replace(/^\[|\]$/gu, '')
-  if (isIP(hostname)) {
-    if (!isPublicIpAddress(hostname)) throw new Error('Unsafe video address')
-    return { url: url.href, addresses: [hostname] }
-  }
-  const lookupAddresses = deps.resolveDownloadAddresses ?? (
-    async (host: string) => (await lookup(host, { all: true, verbatim: true })).map(entry => entry.address)
-  )
-  const addresses = await abortableOperation(lookupAddresses(url.hostname), signal)
-  if (!addresses.length || addresses.some(address => !isPublicIpAddress(address))) {
-    throw new Error('Unsafe video address')
-  }
-  return { url: url.href, addresses }
-}
-
 function validateVideoContentType(raw: string | null): void {
   if (!raw) return
   const type = raw.slice(0, raw.indexOf(';') < 0 ? raw.length : raw.indexOf(';')).trim().toLowerCase()
@@ -618,7 +543,10 @@ export async function downloadVideo(
       redirects,
       target: safeVideoDiagnosticUrl(nextUrl),
     })
-    const target = await resolveDownloadTarget(nextUrl, deps, activeSignal)
+    const target = await resolvePinnedDownloadTarget(nextUrl, {
+      label: 'video',
+      resolveAddresses: deps.resolveDownloadAddresses,
+    }, activeSignal)
     const downloadImpl = deps.download ?? ((url: string, init: RequestInit, addresses: readonly string[]) =>
       pinnedDownload(url, init, addresses, undefined, 'video'))
     const response = await abortableOperation(
