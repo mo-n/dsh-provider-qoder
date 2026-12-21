@@ -346,6 +346,150 @@ test('saveVideoArtifact closes download stream on pre-iteration errors, aborts, 
     /pre-iteration reject/,
   )
   assert.equal(v3.closed(), 1)
+
+  // Standard AttachmentStore base throws ATTACHMENT_FILES_UNSUPPORTED without consuming stream -> fallback to saveFile.
+  const v4 = makeVideo()
+  let fallbackSaved: Uint8Array | undefined
+  const unsupported = () => Object.assign(new Error('stream unsupported'), { code: 'ATTACHMENT_FILES_UNSUPPORTED' })
+  const savedFromFallback = await saveVideoArtifact(
+    {
+      fileHostPath: ({ name }) => `/fallback/${name}`,
+      saveFileStream: async () => { throw unsupported() },
+      saveFile: async ({ data, name }) => {
+        fallbackSaved = data
+        return { attachmentId: 'att-fallback' as never, name: name ?? 'video.mp4', bytes: data.byteLength }
+      },
+    },
+    fs,
+    'fallback',
+    v4.video,
+    new AbortController().signal,
+  )
+  assert.match(savedFromFallback.path, /^\/fallback\/fallback-/u)
+  assert.deepEqual(fallbackSaved, mp4Bytes)
+  assert.equal(v4.closed(), 1)
+
+  // If saveFileStream already consumed a chunk before rejecting, do NOT fall back to saveFile.
+  const v5 = makeVideo()
+  let fallbackCalled = false
+  await assert.rejects(
+    saveVideoArtifact(
+      {
+        fileHostPath: ({ name }) => `/fallback/${name}`,
+        saveFileStream: async ({ data }) => {
+          const it = data[Symbol.asyncIterator]()
+          await it.next()
+          throw unsupported()
+        },
+        saveFile: async ({ data, name }) => {
+          fallbackCalled = true
+          return { attachmentId: 'att-should-not-happen' as never, name: name ?? 'video.mp4', bytes: data.byteLength }
+        },
+      },
+      fs,
+      'consumed',
+      v5.video,
+      new AbortController().signal,
+    ),
+    /stream unsupported/,
+  )
+  assert.equal(fallbackCalled, false)
+  assert.equal(v5.closed(), 1)
+})
+
+test('VideoGen polling retries transient errors with safe diagnostics and fails fast on permanent HTTP errors', async () => {
+  const { QoderLlmError } = await import('../src/qoder/errors.ts')
+  const tools = new Map<string, ToolDefinition>()
+  const warns: Array<{ msg: string; detail: Record<string, unknown> }> = []
+  let pollAttempt = 0
+  let getImpl = async (taskId: string): Promise<QoderVideoTaskInfo> => ({ taskId, status: 'in_progress' })
+
+  const transport = {
+    submitVideo: async () => ({ taskId: 'vt-poll', requestId: 'req-poll', model: 'wan30', seconds: 5 }),
+    getVideoTask: (taskId: string) => {
+      pollAttempt++
+      return getImpl(taskId)
+    },
+    downloadVideo: async () => ({ mediaType: 'video/mp4', stream: chunksOf(mp4Bytes) }),
+  } as unknown as QoderTransport
+
+  const ctx = {
+    tools: { register: (t: ToolDefinition) => { tools.set(t.name, t); return () => tools.delete(t.name) } },
+    attachments: {
+      fileHostPath: ({ name }: { name: string }) => `/attachments/${name}`,
+      saveFileStream: async ({ name }: { name: string }) => ({ attachmentId: 'att-poll', name, bytes: mp4Bytes.byteLength }),
+    },
+    get: () => ({ processPathFromHostPath: (p: string) => p }),
+    inject: (_deps: string[], cb: (c: unknown) => void) => cb(ctx),
+    effect: () => {},
+  }
+
+  let nowMs = 0
+  bindQoderVideoTools(ctx as unknown as Context, {
+    logger: {
+      warn: (msg: string, detail?: unknown) => {
+        warns.push({ msg, detail: (detail ?? {}) as Record<string, unknown> })
+      },
+    },
+    resolveTransport: () => transport,
+    getVideoGenEnabled: () => true,
+    pollInitialDelayMs: 10,
+    pollIntervalMs: 10,
+    pollDeadlineMs: 1000,
+    now: () => nowMs,
+    sleep: async ms => { nowMs += ms },
+  })
+
+  const execCtx = {
+    signal: new AbortController().signal,
+    agent: { session: { id: 'sess-poll' } },
+  } as unknown as ToolRunContext
+
+  getImpl = async taskId => {
+    if (pollAttempt === 1) {
+      throw new QoderLlmError('transient reset', 'TRANSPORT', { cause: Object.assign(new Error('socket'), { code: 'ECONNRESET' }) })
+    }
+    if (pollAttempt === 2) {
+      const err = new QoderLlmError('service unavailable', 'PROVIDER_ERROR')
+      err.httpStatus = 503
+      err.upstreamCode = '5030'
+      throw err
+    }
+    return { taskId, status: 'completed', videoUrl: 'https://cdn.example/video.mp4?sign=secret' }
+  }
+  const recovered = await tools.get('VideoGen')!.execute({
+    name: 'recovered',
+    mode: 'text_to_video',
+    prompt: 'Recover from transient errors',
+  }, execCtx) as Record<string, unknown>
+  assert.equal(recovered.status, 'completed')
+  assert.equal(warns.length, 2)
+  assert.equal(warns[0].detail.reason, 'Video request transport failed')
+  assert.equal(warns[0].detail.errorCode, 'ECONNRESET')
+  assert.equal(warns[1].detail.reason, 'Video request failed (HTTP 503)')
+  assert.equal(warns[1].detail.httpStatus, 503)
+  assert.equal(warns[1].detail.upstreamCode, '5030')
+
+  for (const status of [403, 404]) {
+    pollAttempt = 0
+    nowMs = 0
+    warns.length = 0
+    getImpl = async () => {
+      const err = new QoderLlmError(`http ${status}`, 'PROVIDER_ERROR')
+      err.httpStatus = status
+      throw err
+    }
+    await assert.rejects(
+      tools.get('VideoGen')!.execute({
+        name: `perm-${status}`,
+        mode: 'text_to_video',
+        prompt: `Fail fast on ${status}`,
+      }, execCtx),
+      /video_id=vt-poll.*Do not call VideoGen again/u,
+    )
+    assert.equal(pollAttempt, 1)
+    assert.equal(warns.length, 0)
+  }
 })
 
 test('VideoGen forwards session cwd, enforces polling deadline after sleep and during status fetch, and VideoGenRetrieve wraps cancellation', async () => {

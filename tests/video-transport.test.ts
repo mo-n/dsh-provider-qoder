@@ -15,7 +15,8 @@ import {
   type VideoToolDependencies,
 } from '../src/qoder/transport/video-tools.ts'
 import { createQoderTransport } from '../src/qoder/transport/index.ts'
-import { QoderVideoDeliveryError, videoFailureDetails } from '../src/qoder/videos.ts'
+import { QoderLlmError } from '../src/qoder/errors.ts'
+import { videoFailureDetails } from '../src/qoder/videos.ts'
 import type { CosyCredentials } from '../src/qoder/transport/wire/cosy.ts'
 
 const creds: CosyCredentials = {
@@ -33,10 +34,10 @@ const mp4Bytes = (extra = 0): Uint8Array<ArrayBuffer> => {
   Buffer.from(buf.buffer).write('isom', 8, 'ascii')
   return buf
 }
-const qtBytes = (): Uint8Array => {
+const ftypWithBrand = (brand: string): Uint8Array => {
   const buf = Buffer.alloc(16)
   buf.write('ftyp', 4, 'ascii')
-  buf.write('qt  ', 8, 'ascii')
+  buf.write(brand, 8, 'ascii')
   return new Uint8Array(buf)
 }
 const webmBytes = (): Uint8Array => new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x42, 0x86, 0x81, 0x01])
@@ -97,10 +98,15 @@ test('magic-byte detectors recognize raster images and video containers', () => 
   assert.equal(detectRasterImageMediaType(Buffer.from('not-an-image')), undefined)
 
   assert.equal(detectVideoMediaType(mp4Bytes()), 'video/mp4')
-  assert.equal(detectVideoMediaType(qtBytes()), 'video/quicktime')
+  assert.equal(detectVideoMediaType(ftypWithBrand('mp42')), 'video/mp4')
+  assert.equal(detectVideoMediaType(ftypWithBrand('qt  ')), 'video/quicktime')
   assert.equal(detectVideoMediaType(webmBytes()), 'video/webm')
   assert.equal(detectVideoMediaType(aviBytes()), 'video/x-msvideo')
   assert.equal(detectVideoMediaType(oggBytes()), 'video/ogg')
+  assert.equal(detectVideoMediaType(ftypWithBrand('avif')), undefined)
+  assert.equal(detectVideoMediaType(ftypWithBrand('heic')), undefined)
+  assert.equal(detectVideoMediaType(ftypWithBrand('mif1')), undefined)
+  assert.equal(detectVideoMediaType(ftypWithBrand('M4A ')), undefined)
   assert.equal(detectVideoMediaType(Buffer.from('not-a-video-file!!')), undefined)
 })
 
@@ -142,6 +148,16 @@ test('validateVideoGeneration and validateVideoTaskId enforce modes, bounds, and
     mode: 'reference_to_video',
     prompt: 'ok',
     inputReference: { role: 'reference', kind: 'url', url: 'https://127.0.0.1/a.png' },
+  }))
+  assert.throws(() => validateVideoGeneration({
+    mode: 'reference_to_video',
+    prompt: 'ok',
+    inputReference: { role: 'reference', kind: 'url', url: 'https://localhost./a.png' },
+  }))
+  assert.throws(() => validateVideoGeneration({
+    mode: 'reference_to_video',
+    prompt: 'ok',
+    inputReference: { role: 'reference', kind: 'url', url: 'https://foo.local./a.png' },
   }))
   assert.throws(() => validateVideoGeneration({
     mode: 'reference_to_video',
@@ -332,16 +348,29 @@ test('downloadVideo validates URLs, redirects, content types, magic bytes, size 
   assert.equal(seenInits.length, 2)
 
   await assert.rejects(downloadVideo('data:video/mp4;base64,AAAA', dlDeps), /Unsafe video URL/)
+  await assert.rejects(downloadVideo('https://localhost./v.mp4', dlDeps), /Unsafe video URL/)
+  await assert.rejects(downloadVideo('https://foo.local./v.mp4', dlDeps), /Unsafe video URL/)
   await assert.rejects(downloadVideo('https://bad.example/private.mp4', dlDeps), /Unsafe video address/)
   await assert.rejects(downloadVideo('https://cdn.example/toobig.mp4', dlDeps), /256 MiB/)
   await assert.rejects(downloadVideo('https://cdn.example/badtype.mp4', dlDeps), /Unsupported video content type/)
   await assert.rejects(downloadVideo('https://cdn.example/badmagic.mp4', dlDeps), /not a supported video format/)
   await assert.rejects(downloadVideo('https://cdn.example/redir-private.mp4', dlDeps), /Unsafe video address/)
 
-  const err = new QoderVideoDeliveryError('vt-1', 'https://cdn.example/secret?token=supersecret', new Error('https://cdn.example/secret?token=supersecret'))
-  assert.ok(err.message.includes('vt-1'))
-  assert.ok(!err.message.includes('supersecret'))
+  const secretDetail = videoFailureDetails(new Error('https://cdn.example/secret?token=supersecret'))
+  assert.equal(secretDetail.reason, 'Operation failed')
+  assert.ok(!JSON.stringify(secretDetail).includes('supersecret'))
   assert.equal(videoFailureDetails(new Error('Unsafe video address')).reason, 'Unsafe video address')
+  assert.equal(videoFailureDetails(new Error('Video download failed')).reason, 'Video download failed')
+  assert.equal(videoFailureDetails(new QoderLlmError('timed out', 'TIMEOUT')).reason, 'Video request timed out')
+  assert.equal(videoFailureDetails(new QoderLlmError('net down', 'TRANSPORT')).reason, 'Video request transport failed')
+  const httpErr = new QoderLlmError('https://cdn.example/?sign=topsecret', 'PROVIDER_ERROR')
+  httpErr.httpStatus = 403
+  httpErr.upstreamCode = '105'
+  assert.deepEqual(videoFailureDetails(httpErr), {
+    reason: 'Video request failed (HTTP 403)',
+    httpStatus: 403,
+    upstreamCode: '105',
+  })
 })
 
 test('DefaultQoderTransport integrates video submission via center upload and inline fallback', async () => {
@@ -461,6 +490,8 @@ test('submitVideo preserves hosted turn business identity, downloadVideo close r
 
   let tokenExchanges = 0
   let uploadCalls = 0
+  let videoPostCalls = 0
+  const videoAuthHeaders: string[] = []
   const uploadedUrls: string[] = []
   const transport = createQoderTransport({
     region: 'global',
@@ -477,6 +508,9 @@ test('submitVideo preserves hosted turn business identity, downloadVideo close r
           : Response.json({ result: { oss_url: 'https://oss.qoder.sh/refreshed.png' } })
       }
       if (url.includes('/videos')) {
+        videoPostCalls++
+        const headers = new Headers(init?.headers)
+        videoAuthHeaders.push(headers.get('Authorization') ?? headers.get('cosy-key') ?? '')
         const inner = JSON.parse(String(decodeBody(init?.body).payload)) as { input_reference?: { image_url?: string } }
         uploadedUrls.push(inner.input_reference?.image_url ?? '')
         return Response.json({ id: 'vt-refreshed' })
@@ -491,5 +525,34 @@ test('submitVideo preserves hosted turn business identity, downloadVideo close r
   })
   assert.equal(uploadCalls, 2)
   assert.equal(tokenExchanges, 2)
+  assert.equal(videoPostCalls, 1)
+  assert.match(videoAuthHeaders[0], /^Bearer COSY\./u)
   assert.deepEqual(uploadedUrls, ['https://oss.qoder.sh/refreshed.png'])
+
+  // Verify submitVideo re-reads credentials immediately after publishInputImage refreshes the lease.
+  let currentCreds: CosyCredentials = { ...creds, authToken: 'jt-stale' }
+  let seenSubmittedAuthToken = ''
+  let resolveCount = 0
+  await submitVideo(
+    {
+      mode: 'first_frame_to_video',
+      prompt: 'Use refreshed lease token',
+      inputReference: { role: 'first_frame', kind: 'bytes', data: pngBytes, mediaType: 'image/png' },
+    },
+    deps(async () => Response.json({ id: 'vt-after-refresh' }), {
+      resolveCredentials: async () => {
+        resolveCount++
+        return currentCreds
+      },
+      publishInputImage: async () => {
+        currentCreds = { ...creds, authToken: 'jt-fresh' }
+        return 'https://oss.qoder.sh/fresh.png'
+      },
+      onBusinessRequest: req => {
+        seenSubmittedAuthToken = req.credentials.authToken
+      },
+    }),
+  )
+  assert.equal(resolveCount, 2)
+  assert.equal(seenSubmittedAuthToken, 'jt-fresh')
 })

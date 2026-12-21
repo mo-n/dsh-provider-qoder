@@ -146,6 +146,13 @@ test('redactLogUrl strips sensitive query tokens while preserving non-sensitive 
   assert.ok(!redacted.includes(encodeURIComponent(token)))
   assert.ok(!redacted.includes('pkce-secret'))
 
+  const signedUrl = 'https://statics.qoder.com/cloud/obj.png?sign=deadbeef1234&sig=s1&signature=s2&X-Oss-Signature=oss&X-Amz-Signature=amz&time=1797823835&Expires=1800415835'
+  const redactedSigned = redactLogUrl(signedUrl)
+  assert.equal(redactedSigned, 'https://statics.qoder.com/cloud/obj.png?sign=REDACTED&sig=REDACTED&signature=REDACTED&X-Oss-Signature=REDACTED&X-Amz-Signature=REDACTED&time=1797823835&Expires=1800415835')
+  assert.ok(!redactedSigned.includes('deadbeef1234'))
+  assert.ok(!redactedSigned.includes('=oss'))
+  assert.ok(!redactedSigned.includes('=amz'))
+
   const cleanUrl = 'https://openapi.qoder.sh/api/v1/userinfo?Encode=1'
   assert.equal(redactLogUrl(cleanUrl), cleanUrl)
 })

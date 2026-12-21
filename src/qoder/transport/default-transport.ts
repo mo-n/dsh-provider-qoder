@@ -271,12 +271,7 @@ export class DefaultQoderTransport implements QoderTransport {
   }
 
   async downloadVideo(videoUrl: string, signal?: AbortSignal): Promise<QoderVideoDownloadResult> {
-    return downloadVideo(videoUrl, {
-      fetch: this.fetchImpl,
-      region: this.region,
-      logger: this.logger,
-      resolveCredentials: async () => { throw aborted('Video downloads do not use Qoder credentials.') },
-    }, signal)
+    return downloadVideo(videoUrl, { logger: this.logger }, signal)
   }
 
   private async videoToolDependencies(signal?: AbortSignal, hostRun?: QoderHostRun): Promise<VideoToolDependencies> {
@@ -295,16 +290,8 @@ export class DefaultQoderTransport implements QoderTransport {
       resolveCredentials: nextSignal => rememberLease(nextSignal),
       refreshCredentials: (rejected, nextSignal) => rememberLease(nextSignal, rejected.authToken),
       publishInputImage: (data, mediaType, credentials, nextSignal) => this.imageUploader.resolveImageUrl({
-        attachment: { attachmentId: 'video-ref' as never, mediaType: mediaType as never, bytes: data.byteLength, width: 0, height: 0 },
-        variantId: '' as never,
         data,
         mediaType: mediaType as RequestImageAttachment['mediaType'],
-        bytes: data.byteLength,
-        width: 0,
-        height: 0,
-        depth: 'uchar',
-        space: 'srgb',
-        hasAlpha: mediaType === 'image/png' || mediaType === 'image/webp' || mediaType === 'image/gif',
       }, credentials, nextSignal),
       assertDispatchAllowed: hostRun?.assertDispatchAllowed,
       onBusinessRequest: request => retainQoderBusiness(hostRun, request, {

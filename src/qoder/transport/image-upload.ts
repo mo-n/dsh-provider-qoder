@@ -15,7 +15,7 @@ import type { RequestImageAttachment } from '@deepseek-ai/dsh-attachment'
 import { QoderLlmError } from '../errors.ts'
 import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { getQoderImageUploadUrl, type QoderRegion } from './endpoints.ts'
-import { redactLogValue, type QoderLogger } from './logging.ts'
+import { redactLogUrl, redactLogValue, type QoderLogger } from './logging.ts'
 import { defaultMaxJsonBytes, readLimitedText, SingleFlight } from './request.ts'
 import { buildAuthHeaders, type CosyCredentials } from './wire/cosy.ts'
 
@@ -116,7 +116,9 @@ export function readQoderImageUrl(payload: unknown): string | undefined {
   return undefined
 }
 
-function dataUrl(image: Pick<RequestImageAttachment, 'data' | 'mediaType'>): string {
+export type QoderUploadableImage = Pick<RequestImageAttachment, 'data' | 'mediaType'> & { variantId?: string }
+
+function dataUrl(image: Pick<QoderUploadableImage, 'data' | 'mediaType'>): string {
   return `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`
 }
 
@@ -166,7 +168,7 @@ export class QoderImageUploader {
    * @throws QoderLlmError with code `ABORTED` only when the caller cancels.
    */
   async resolveImageUrl(
-    image: RequestImageAttachment,
+    image: QoderUploadableImage,
     credentials: CosyCredentials,
     signal?: AbortSignal,
   ): Promise<string> {
@@ -180,7 +182,7 @@ export class QoderImageUploader {
         this.cache.delete(key)
         this.cache.set(key, cached)
         this.logger?.debug?.('[image-upload] cache hit', {
-          url: cached.url,
+          url: redactLogUrl(cached.url),
           region: this.region,
           mediaType: image.mediaType,
           bytes: image.data.byteLength,
@@ -213,7 +215,7 @@ export class QoderImageUploader {
    * identifies these exact bytes without rehashing them. Region and subscriber
    * are included because a center object is never shared across either.
    */
-  private cacheKey(image: RequestImageAttachment, credentials: CosyCredentials): string {
+  private cacheKey(image: QoderUploadableImage, credentials: CosyCredentials): string {
     const hash = crypto.createHash('sha256')
     hash.update(getQoderImageUploadUrl(this.region))
     hash.update('\0')
@@ -276,7 +278,7 @@ export class QoderImageUploader {
 
   /** Attempt publication, returning undefined when the request must degrade. */
   private async publish(
-    image: RequestImageAttachment,
+    image: QoderUploadableImage,
     credentials: CosyCredentials,
     signal: AbortSignal,
   ): Promise<string | undefined> {
@@ -316,7 +318,7 @@ export class QoderImageUploader {
   }
 
   private async attempt(
-    image: RequestImageAttachment,
+    image: QoderUploadableImage,
     credentials: CosyCredentials,
     signal: AbortSignal,
   ): Promise<{ url?: string; retryable: boolean; reason: string }> {
@@ -385,7 +387,7 @@ export class QoderImageUploader {
         ...details,
         status: response.status,
         elapsedMs: this.now() - startedAt,
-        url: resolved
+        url: redactLogUrl(resolved),
       })
       return { url: resolved, retryable: false, reason: '' }
     } catch (error) {

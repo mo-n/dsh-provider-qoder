@@ -4,7 +4,11 @@ import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { QoderLlmError } from '../errors.ts'
 import {
+  detectRasterImageMediaType,
+  maxVideoBytes,
+  maxVideoInputImageBytes,
   qoderVideoSizes,
+  validateVideoTaskId,
   videoFailureDetails,
   type QoderVideoDownloadResult,
   type QoderVideoInputReference,
@@ -16,6 +20,7 @@ import {
   type QoderVideoTaskInfo,
   type QoderVideoTaskStatus,
 } from '../videos.ts'
+export { detectRasterImageMediaType, maxVideoBytes, maxVideoInputImageBytes, validateVideoTaskId } from '../videos.ts'
 import type { QoderLogger } from './logging.ts'
 import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { getQoderVideoStatusUrl, getQoderVideoSubmitUrl, type QoderRegion } from './endpoints.ts'
@@ -29,8 +34,6 @@ import { defaultMaxErrorBytes, defaultMaxJsonBytes, readLimitedText } from './re
 import type { QoderBusinessRequest } from './business-finish.ts'
 
 export const qoderDefaultVideoModel = 'wan30'
-export const maxVideoInputImageBytes = 10 * 1024 * 1024
-export const maxVideoBytes = 256 * 1024 * 1024
 export const defaultVideoSubmitTimeoutMs = 60_000
 export const defaultVideoStatusTimeoutMs = 30_000
 export const defaultVideoDownloadTimeoutMs = 600_000
@@ -111,22 +114,22 @@ function isAbortError(error: unknown): boolean {
   )
 }
 
-/** Detect PNG, JPEG, WebP, or GIF magic bytes for video input references. */
-export function detectRasterImageMediaType(bytes: Uint8Array): string | undefined {
-  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png'
-  if (b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255) return 'image/jpeg'
-  if (b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') return 'image/webp'
-  if (b.length >= 6 && /^GIF8[79]a$/u.test(b.toString('ascii', 0, 6))) return 'image/gif'
-  return undefined
-}
+const mp4VideoMajorBrands = new Set([
+  'isom', 'iso2', 'iso3', 'iso4', 'iso5', 'iso6',
+  'mp41', 'mp42', 'avc1', 'hev1', 'hvc1', 'mp71',
+  'M4V ', 'm4v ', 'f4v ',
+  '3gp4', '3gp5', '3gp6', '3gp7', '3g2a',
+  'dash', 'msdh', 'msix',
+])
 
 /** Detect MP4, QuickTime, WebM/Matroska, AVI, or Ogg magic bytes. */
 export function detectVideoMediaType(bytes: Uint8Array): string | undefined {
   const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (b.length >= 12 && b.toString('ascii', 4, 8) === 'ftyp') {
     const brand = b.toString('ascii', 8, 12)
-    return brand === 'qt  ' ? 'video/quicktime' : 'video/mp4'
+    if (brand === 'qt  ') return 'video/quicktime'
+    if (mp4VideoMajorBrands.has(brand)) return 'video/mp4'
+    return undefined
   }
   if (b.length >= 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return 'video/webm'
   if (b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'AVI ') return 'video/x-msvideo'
@@ -144,7 +147,7 @@ function validatePublicUrl(raw: string, requireHttps: boolean, label: string): U
   const allowedProtocol = requireHttps ? url.protocol === 'https:' : (url.protocol === 'https:' || url.protocol === 'http:')
   if (!allowedProtocol) throw new Error(`Unsafe ${label} URL`)
   if (url.username || url.password) throw new Error(`Unsafe ${label} URL`)
-  const hostname = url.hostname.replace(/^\[|\]$/gu, '')
+  const hostname = url.hostname.replace(/^\[|\]$/gu, '').replace(/\.+$/u, '')
   if (!hostname) throw new Error(`Unsafe ${label} URL`)
   if (isIP(hostname)) {
     if (!isPublicIpAddress(hostname)) throw new Error(`Unsafe ${label} address`)
@@ -206,16 +209,14 @@ export function validateVideoGeneration(request: QoderVideoSubmitRequest): void 
   validateInputReference(request.mode, request.inputReference)
 }
 
-export function validateVideoTaskId(taskId: string): string {
-  const trimmed = nonEmptyString(taskId)
-  if (!trimmed || trimmed.length > 256 || /[\s/?#\\\x00-\x1f\x7f]/u.test(trimmed)) {
-    throw new QoderLlmError('VideoGenRetrieve requires a valid video_id.', 'INVALID_REQUEST')
-  }
-  return trimmed
+export interface VideoDownloadDependencies {
+  logger?: QoderLogger
+  downloadTimeoutMs?: number
+  resolveDownloadAddresses?: (hostname: string) => Promise<readonly string[]>
+  download?: (url: string, init: RequestInit, addresses: readonly string[]) => Promise<Response>
 }
 
-export interface VideoToolDependencies {
-  logger?: QoderLogger
+export interface VideoToolDependencies extends VideoDownloadDependencies {
   fetch: typeof fetch
   region: QoderRegion
   endpointRoute?: QoderEndpointRoute
@@ -226,9 +227,6 @@ export interface VideoToolDependencies {
   publishInputImage?: (data: Uint8Array, mediaType: string, credentials: CosyCredentials, signal: AbortSignal) => Promise<string>
   submitTimeoutMs?: number
   statusTimeoutMs?: number
-  downloadTimeoutMs?: number
-  resolveDownloadAddresses?: (hostname: string) => Promise<readonly string[]>
-  download?: (url: string, init: RequestInit, addresses: readonly string[]) => Promise<Response>
 }
 
 function abortableOperation<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -343,6 +341,8 @@ export async function submitVideo(
         const mediaType = detectRasterImageMediaType(request.inputReference.data) ?? request.inputReference.mediaType
         if (deps.publishInputImage) {
           imageUrl = await deps.publishInputImage(request.inputReference.data, mediaType, credentials, activeSignal)
+          // Center publication may have refreshed the shared credential lease after 401/403.
+          credentials = await deps.resolveCredentials(activeSignal)
         } else {
           imageUrl = `data:${mediaType};base64,${Buffer.from(request.inputReference.data).toString('base64')}`
         }
@@ -576,7 +576,7 @@ export async function getVideoTask(
 
 async function resolveDownloadTarget(
   rawUrl: string,
-  deps: VideoToolDependencies,
+  deps: VideoDownloadDependencies,
   signal: AbortSignal,
 ): Promise<{ url: string; addresses: readonly string[] }> {
   const url = validatePublicUrl(rawUrl, false, 'video')
@@ -605,7 +605,7 @@ function validateVideoContentType(raw: string | null): void {
 
 export async function downloadVideo(
   videoUrl: string,
-  deps: VideoToolDependencies,
+  deps: VideoDownloadDependencies,
   signal?: AbortSignal,
 ): Promise<QoderVideoDownloadResult> {
   let nextUrl = videoUrl
@@ -619,8 +619,10 @@ export async function downloadVideo(
       target: safeVideoDiagnosticUrl(nextUrl),
     })
     const target = await resolveDownloadTarget(nextUrl, deps, activeSignal)
+    const downloadImpl = deps.download ?? ((url: string, init: RequestInit, addresses: readonly string[]) =>
+      pinnedDownload(url, init, addresses, undefined, 'video'))
     const response = await abortableOperation(
-      (deps.download ?? pinnedDownload)(
+      downloadImpl(
         target.url,
         {
           signal: activeSignal,

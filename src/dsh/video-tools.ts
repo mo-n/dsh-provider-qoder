@@ -7,18 +7,16 @@ import type { QoderTransport } from '../qoder/transport/index.ts'
 import type { QoderHostRun } from '../qoder/turn.ts'
 import { QoderLlmError } from '../qoder/errors.ts'
 import {
+  detectRasterImageMediaType,
+  maxVideoInputImageBytes,
   qoderVideoSizes,
+  validateVideoTaskId,
   videoFailureDetails,
   type QoderVideoInputReference,
   type QoderVideoMode,
   type QoderVideoSize,
   type QoderVideoTaskInfo,
 } from '../qoder/videos.ts'
-import {
-  detectRasterImageMediaType,
-  maxVideoInputImageBytes,
-  validateVideoTaskId,
-} from '../qoder/transport/video-tools.ts'
 import type { QoderLogger } from '../qoder/transport/logging.ts'
 import { saveVideoArtifact, type VideoArtifactAttachmentStore } from './video-artifacts.ts'
 
@@ -176,6 +174,35 @@ function rememberTaskName(store: Map<string, string>, taskId: string, name: stri
   }
 }
 
+const transientNetworkErrorCodes = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED',
+  'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE',
+])
+
+function isTransientVideoPollError(error: unknown): boolean {
+  if (error instanceof QoderLlmError) {
+    if (error.code === 'TRANSPORT' || error.code === 'TIMEOUT') return true
+    if (typeof error.httpStatus === 'number') {
+      return error.httpStatus === 408 || error.httpStatus === 429 || error.httpStatus >= 500
+    }
+    return false
+  }
+  if (error instanceof Error && error.name === 'TimeoutError') return true
+  const code = videoFailureDetails(error).errorCode
+  return code !== undefined && transientNetworkErrorCodes.has(code)
+}
+
+function renderVideoToolOutput(_args: unknown, value: unknown) {
+  const record = value as { attachment?: { attachmentId: string; name: string; bytes: number } }
+  if (record.attachment) {
+    return [
+      { type: 'text' as const, text: JSON.stringify(value) },
+      { type: 'file' as const, attachment: { ...record.attachment, attachmentId: AttachmentId(record.attachment.attachmentId) } },
+    ]
+  }
+  return [{ type: 'text' as const, text: JSON.stringify(value) }]
+}
+
 function formatVideoSpecs(task: { model?: string; seconds?: number; size?: string }): Record<string, unknown> {
   return {
     ...task.model !== undefined ? { model: task.model } : {},
@@ -219,6 +246,7 @@ export function bindQoderVideoTools(ctx: Context, options: QoderVideoToolsOption
       } catch (error) {
         if (signal.aborted) throw error
         if (budgetSignal.aborted || deadline - now() <= 0) return last
+        if (!isTransientVideoPollError(error)) throw error
         // Transient poll errors do not imply the task failed; keep checking until deadline.
         options.logger?.warn?.('[Qoder Video] Status poll failed; continuing', { taskId, ...videoFailureDetails(error) })
       }
@@ -337,16 +365,7 @@ export function bindQoderVideoTools(ctx: Context, options: QoderVideoToolsOption
           },
           output: {
             schema: { type: 'json' },
-            render: (_args, value) => {
-              const record = value as { attachment?: { attachmentId: string; name: string; bytes: number } }
-              if (record.attachment) {
-                return [
-                  { type: 'text', text: JSON.stringify(value) },
-                  { type: 'file', attachment: { ...record.attachment, attachmentId: AttachmentId(record.attachment.attachmentId) } },
-                ]
-              }
-              return [{ type: 'text', text: JSON.stringify(value) }]
-            },
+            render: renderVideoToolOutput,
           },
           async execute(args, exec) {
             if (!options.getVideoGenEnabled()) throw new Error('Qoder video generation is disabled.')
@@ -456,16 +475,7 @@ export function bindQoderVideoTools(ctx: Context, options: QoderVideoToolsOption
           },
           output: {
             schema: { type: 'json' },
-            render: (_args, value) => {
-              const record = value as { attachment?: { attachmentId: string; name: string; bytes: number } }
-              if (record.attachment) {
-                return [
-                  { type: 'text', text: JSON.stringify(value) },
-                  { type: 'file', attachment: { ...record.attachment, attachmentId: AttachmentId(record.attachment.attachmentId) } },
-                ]
-              }
-              return [{ type: 'text', text: JSON.stringify(value) }]
-            },
+            render: renderVideoToolOutput,
           },
           async execute(args, exec) {
             if (!options.getVideoGenEnabled()) throw new Error('Qoder video generation is disabled.')

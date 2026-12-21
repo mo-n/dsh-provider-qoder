@@ -2,8 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, win32 } from 'node:path'
 import type { AttachmentStore, FileAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { QoderVideoDownloadResult } from '../qoder/videos.ts'
-import { maxVideoBytes } from '../qoder/transport/video-tools.ts'
+import { maxVideoBytes, type QoderVideoDownloadResult } from '../qoder/videos.ts'
 
 export interface VideoArtifactFileSystem {
   processPathFromHostPath(hostPath: string): string | undefined
@@ -39,6 +38,10 @@ async function collectBounded(stream: AsyncIterable<Uint8Array>, signal: AbortSi
   return new Uint8Array(Buffer.concat(chunks, length))
 }
 
+function isUnsupportedFileStreamError(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ATTACHMENT_FILES_UNSUPPORTED'
+}
+
 export async function saveVideoArtifact(
   attachments: VideoArtifactAttachmentStore,
   fs: VideoArtifactFileSystem,
@@ -51,7 +54,34 @@ export async function saveVideoArtifact(
     const fileName = videoArtifactName(name, video.mediaType)
     let attachment: FileAttachmentRef
     if (typeof attachments.saveFileStream === 'function') {
-      attachment = await attachments.saveFileStream({ data: video.stream, name: fileName, signal })
+      let streamConsumed = false
+      const trackedStream: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+          const iterator = video.stream[Symbol.asyncIterator]()
+          return {
+            next() {
+              streamConsumed = true
+              return iterator.next()
+            },
+            return(value?: unknown) {
+              return iterator.return ? iterator.return(value) : Promise.resolve({ value: undefined, done: true })
+            },
+            throw(err?: unknown) {
+              return iterator.throw ? iterator.throw(err) : Promise.reject(err)
+            },
+          }
+        },
+      }
+      try {
+        attachment = await attachments.saveFileStream({ data: trackedStream, name: fileName, signal })
+      } catch (error) {
+        if (isUnsupportedFileStreamError(error) && !streamConsumed && typeof attachments.saveFile === 'function') {
+          const data = await collectBounded(video.stream, signal)
+          attachment = await attachments.saveFile({ data, name: fileName })
+        } else {
+          throw error
+        }
+      }
     } else if (typeof attachments.saveFile === 'function') {
       const data = await collectBounded(video.stream, signal)
       attachment = await attachments.saveFile({ data, name: fileName })
