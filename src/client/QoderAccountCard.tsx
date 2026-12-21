@@ -57,6 +57,7 @@ function RegionAccountCard({ operations, t, activeLocale, modelSnapshot }: Qoder
   const [credentialState, setCredentialState] = useState<CredentialViewState>({ status: 'loading' })
   const [accountState, setAccountState] = useState<AccountViewState>({ status: 'idle' })
   const [refreshing, setRefreshing] = useState(false)
+  const [modelsOpen, setModelsOpen] = useState(false)
   const latestAccountRequest = useRef(0)
   const latestCredentialRequest = useRef(0)
   const browserSubscriber = useRef<string | undefined>(undefined)
@@ -291,30 +292,32 @@ function RegionAccountCard({ operations, t, activeLocale, modelSnapshot }: Qoder
 
   const renderModelCatalogSection = () => {
     return (
-      <details className={css.customized}>
+      <details className={css.customized} open={modelsOpen} onToggle={event => { setModelsOpen(event.currentTarget.open) }}>
         <summary className={css.customizedSummary}>
           <span>{t('modelsTitle')}</span>
           <span className={css.modelSummaryBadge}>
             {t('modelsEnabled', { count: currentModels.filter(model => model.enabled !== false).length })}
           </span>
         </summary>
-        <div className={css.customizedBody}>
-          {modelSnapshot.status === 'loading'
-            ? <p className={css.hint}>{t('modelsLoading')}</p>
-            : modelSnapshot.status === 'unavailable'
-              ? <p className={css.error}>{t('modelsUnavailable')}</p>
-              : (
-                <QoderModelCatalog
-                  region={currentRegion}
-                  operations={operations}
-                  models={currentModels}
-                  disabled={!canModifyModels}
-                  fetchDisabled={!configured}
-                  hideTitle
-                  t={t}
-                />
-              )}
-        </div>
+        {modelsOpen ? (
+          <div className={css.customizedBody}>
+            {modelSnapshot.status === 'loading'
+              ? <p className={css.hint}>{t('modelsLoading')}</p>
+              : modelSnapshot.status === 'unavailable'
+                ? <p className={css.error}>{t('modelsUnavailable')}</p>
+                : (
+                  <QoderModelCatalog
+                    region={currentRegion}
+                    operations={operations}
+                    models={currentModels}
+                    disabled={!canModifyModels}
+                    fetchDisabled={!configured}
+                    hideTitle
+                    t={t}
+                  />
+                )}
+          </div>
+        ) : null}
       </details>
     )
   }

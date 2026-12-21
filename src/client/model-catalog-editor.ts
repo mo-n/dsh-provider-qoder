@@ -8,6 +8,11 @@ const editDebounceMs = 2000
 const maxEditDelayMs = 5000
 const editRetryDelays = [150, 300, 600, 1200, 2400] as const
 
+function sameCatalogModels(a: readonly QoderCatalogModel[], b: readonly QoderCatalogModel[]): boolean {
+  if (a.length !== b.length) return false
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
 function hasChanges(change: QoderCatalogChange): boolean {
   return change.enabled !== undefined || change.tierKey !== undefined || change.remove === true
 }
@@ -69,7 +74,8 @@ export class QoderModelCatalogEditor {
   }
 
   replaceModels(models: readonly QoderCatalogModel[]): void {
-    if (this.active) this.publish({ models: models.map(cloneCatalogModel) })
+    if (!this.active || sameCatalogModels(this.snapshot.models, models)) return
+    this.publish({ models: models.map(cloneCatalogModel) })
   }
 
   activate(): void {

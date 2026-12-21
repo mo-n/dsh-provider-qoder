@@ -20,8 +20,19 @@ export function bindQoderSettings(
   watch(listener: () => void | Promise<void>): () => void
 } } {
   const namespace = qoderSettingsNamespace(owner)
-  const get = () => readConfig(input)
+  let cached: { raw: unknown; config: Config } | undefined
+  const get = (): Config => {
+    if (!('get' in input)) return input
+    const raw = input.get()
+    if (cached !== undefined && cached.raw === raw) return cached.config
+    const config = readConfig(input)
+    cached = { raw, config }
+    return config
+  }
   options.validate?.(get())
+  ctx.effect(() => owner.on('loader/volatile-update', () => {
+    cached = undefined
+  }))
   // Validate candidates before Loader commits new references.
   ctx.effect(() => owner.on('internal/config', function (_raw, next) {
     const value = next()

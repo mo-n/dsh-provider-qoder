@@ -10,6 +10,9 @@ export type QoderFeatureToggleKey = {
   [K in keyof QoderClientSettings]-?: NonNullable<QoderClientSettings[K]> extends boolean ? K : never
 }[keyof QoderClientSettings]
 
+type FeatureKey = 'webSearchMode' | QoderFeatureToggleKey
+type FeatureValueMap = Partial<Pick<QoderClientSettings, FeatureKey>>
+
 export const FEATURE_TOGGLES: readonly {
   key: QoderFeatureToggleKey
   label: QoderCredentialCopy
@@ -24,32 +27,98 @@ export const FEATURE_TOGGLES: readonly {
 export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCredentialInjected, 'operations' | 't'> & {
   snapshot: QoderModelSettingsSnapshot
 }) {
+  const [, setOptimistic] = useState<FeatureValueMap>({})
   const [saving, setSaving] = useState(false)
   const [searchMenuOpen, setSearchMenuOpen] = useState(false)
-  const [failed, setFailed] = useState<QoderCredentialCopy>()
-  const pending = useRef(false)
+  const [failed, setFailed] = useState<QoderCredentialCopy | undefined>(undefined)
+
+  const optimisticRef = useRef<FeatureValueMap>({})
+  const committedRef = useRef(new Map<FeatureKey, QoderModelSettingsSnapshot>())
+  const queuedRef = useRef(new Map<FeatureKey, FeatureValueMap[FeatureKey]>())
+  const inFlightRef = useRef<{ key: FeatureKey; value: FeatureValueMap[FeatureKey] } | undefined>(undefined)
+  const drainingRef = useRef(false)
+  const snapshotRef = useRef(snapshot)
+  snapshotRef.current = snapshot
   const mounted = useRef(true)
   useLayoutEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const writable = snapshot.status === 'ready' && snapshot.writable && !saving
-  const mode = snapshot.value?.webSearchMode ?? QODER_SETTING_DEFAULTS.webSearchMode
-  const save = async (write: () => Promise<OperationResult<void>>) => {
-    if (!writable || pending.current) return
-    pending.current = true
-    setSaving(true)
-    setFailed(undefined)
+
+  // Clear committed optimistic overrides once a newer host snapshot arrives.
+  committedRef.current.forEach((baseSnapshot, key) => {
+    if (snapshot !== baseSnapshot && !queuedRef.current.has(key) && inFlightRef.current?.key !== key) {
+      committedRef.current.delete(key)
+      delete optimisticRef.current[key]
+    }
+  })
+
+  const canEdit = snapshot.status === 'ready' && snapshot.writable
+  const displayValue = <K extends FeatureKey>(key: K): NonNullable<QoderClientSettings[K]> =>
+    (optimisticRef.current[key] ?? snapshot.value?.[key] ?? QODER_SETTING_DEFAULTS[key]) as NonNullable<QoderClientSettings[K]>
+  const mode = displayValue('webSearchMode')
+
+  const drain = async (): Promise<void> => {
+    if (drainingRef.current) return
+    drainingRef.current = true
+    if (mounted.current) setSaving(true)
     try {
-      const accepted = await write()
-      if (mounted.current) setFailed(accepted.ok ? undefined : operationNotice(accepted.error, 'featureSaveFailed'))
-    } catch {
-      if (mounted.current) setFailed('featureSaveFailed')
+      while (queuedRef.current.size > 0) {
+        const entry = queuedRef.current.entries().next()
+        if (entry.done) break
+        const [key, value] = entry.value
+        queuedRef.current.delete(key)
+        const baseSnapshot = snapshotRef.current
+        inFlightRef.current = { key, value }
+        let failureNotice: QoderCredentialCopy | undefined
+        try {
+          const accepted = await (operations.storeSetting(key, value as never) as Promise<OperationResult<void>>)
+          if (!accepted.ok) failureNotice = operationNotice(accepted.error, 'featureSaveFailed')
+        } catch {
+          failureNotice = 'featureSaveFailed'
+        }
+        inFlightRef.current = undefined
+        if (failureNotice !== undefined) {
+          if (!queuedRef.current.has(key)) {
+            delete optimisticRef.current[key]
+            if (mounted.current) setOptimistic({ ...optimisticRef.current })
+          }
+          if (mounted.current) setFailed(failureNotice)
+        } else if (!queuedRef.current.has(key)) {
+          if (snapshotRef.current !== baseSnapshot) {
+            delete optimisticRef.current[key]
+          } else {
+            committedRef.current.set(key, baseSnapshot)
+          }
+          if (mounted.current) {
+            setOptimistic({ ...optimisticRef.current })
+            setFailed(undefined)
+          }
+        }
+      }
     } finally {
-      pending.current = false
+      drainingRef.current = false
       if (mounted.current) setSaving(false)
     }
   }
+
+  const enqueue = <K extends FeatureKey>(key: K, value: NonNullable<QoderClientSettings[K]>): void => {
+    if (!canEdit) return
+    const baseline = snapshotRef.current.value?.[key] ?? QODER_SETTING_DEFAULTS[key]
+    committedRef.current.delete(key)
+    if (inFlightRef.current?.key !== key && value === baseline) {
+      queuedRef.current.delete(key)
+      delete optimisticRef.current[key]
+      setOptimistic({ ...optimisticRef.current })
+      return
+    }
+    optimisticRef.current = { ...optimisticRef.current, [key]: value }
+    queuedRef.current.set(key, value)
+    setOptimistic({ ...optimisticRef.current })
+    setFailed(undefined)
+    void drain()
+  }
+
   const searchModes: Array<[QoderWebSearchMode, 'searchModeAuto' | 'searchModeAlways' | 'searchModeDisabled']> = [
     ['auto', 'searchModeAuto'], ['always', 'searchModeAlways'], ['disabled', 'searchModeDisabled'],
   ]
@@ -62,22 +131,22 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
       </span>
       <div className={css.featureControl}>
         <Menu
-          open={searchMenuOpen && writable}
+          open={searchMenuOpen && canEdit}
           onClose={() => { setSearchMenuOpen(false) }}
           items={searchModes.map(([id, label]) => ({ id, label: t(label) }))}
           selectedId={mode}
           onSelect={id => {
             setSearchMenuOpen(false)
             const selected = searchModes.find(([value]) => value === id)?.[0]
-            if (selected !== undefined && mode !== selected) void save(() => operations.storeSetting('webSearchMode', selected))
+            if (selected !== undefined && mode !== selected) enqueue('webSearchMode', selected)
           }}
           align="end"
           portal
           anchor={(
             <button type="button" className={css.searchModeSwitcher}
-              aria-haspopup="menu" aria-expanded={searchMenuOpen && writable}
-              aria-label={t('searchModeLabel')} disabled={!writable}
-              onClick={() => { if (writable) setSearchMenuOpen(!searchMenuOpen) }}>
+              aria-haspopup="menu" aria-expanded={searchMenuOpen && canEdit}
+              aria-label={t('searchModeLabel')} disabled={!canEdit}
+              onClick={() => { if (canEdit) setSearchMenuOpen(!searchMenuOpen) }}>
               <span className={css.searchModeSwitcherLabel}>{t(searchModes.find(([value]) => value === mode)![1])}</span>
               <IconChevronDownOutlineRegular className={css.searchModeChevron} size={14} aria-hidden="true" />
             </button>
@@ -92,8 +161,8 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
           <span className={css.featureHint}>{t(item.hint)}</span>
         </span>
         <Switch label={t(item.label)} title={t(item.hint)}
-          checked={snapshot.value?.[item.key] ?? QODER_SETTING_DEFAULTS[item.key]} disabled={!writable}
-          onChange={enabled => { void save(() => operations.storeSetting(item.key, enabled)) }} />
+          checked={displayValue(item.key)} disabled={!canEdit}
+          onChange={enabled => { enqueue(item.key, enabled) }} />
       </div>
     ))}
     {failed ? <p className={css.error} role="alert">{t(failed)}</p> : null}

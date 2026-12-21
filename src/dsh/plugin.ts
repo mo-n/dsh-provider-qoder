@@ -189,18 +189,25 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
   ctx.on('credentials/reference-updated', ref => {
     if (ref === qoderCredentialRef) refreshAuthentication('managed-pat')
   })
+  let publishedModelsKey: string | undefined
   const refreshAdapter = (reason: 'settings-binding' | 'settings-changed'): void => {
     const next = resolveConfig()
-    if (runtime.update(next)) {
+    const transportChanged = runtime.update(next)
+    if (transportChanged) {
       const discovery = next.endpointDiscovery ?? true
       for (const [region, cached] of authorizationTransports) {
         if (cached.discovery !== discovery) authorizationTransports.delete(region)
       }
       authorization.activateRegion(runtime.config.region)
     }
+    const nextModelsKey = JSON.stringify([next.region, next.models])
+    const catalogChanged = reason === 'settings-binding' || transportChanged || nextModelsKey !== publishedModelsKey
     catalog.hostChanged(reason, () => {
-      adapter.replaceModels(next.models)
-      registration.replace([providerQoder])
+      if (catalogChanged) {
+        publishedModelsKey = nextModelsKey
+        adapter.replaceModels(next.models)
+        registration.replace([providerQoder])
+      }
       imageTools.refresh()
       videoTools.refresh()
     })
