@@ -3,6 +3,7 @@
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { QoderImageSearchRequest, QoderImageSearchResult, QoderImageGenerationRequest, QoderImageGenerationResult } from '../images.ts'
+import type { QoderVideoDownloadResult, QoderVideoSubmitRequest, QoderVideoSubmitResult, QoderVideoTaskInfo } from '../videos.ts'
 import type { QoderAccountInfo } from '../account.ts'
 import type { QoderCatalogModel } from '../catalog.ts'
 import type { QoderRegion } from '../region.ts'
@@ -33,6 +34,9 @@ export interface QoderTransport {
   readAccount(options?: { force?: boolean; signal?: AbortSignal }): Promise<QoderAccountInfo>
   searchImages?(request: QoderImageSearchRequest, signal?: AbortSignal): Promise<QoderImageSearchResult>
   generateImage?(request: QoderImageGenerationRequest, signal?: AbortSignal): Promise<QoderImageGenerationResult>
+  submitVideo?(request: QoderVideoSubmitRequest, signal?: AbortSignal): Promise<QoderVideoSubmitResult>
+  getVideoTask?(taskId: string, signal?: AbortSignal, sessionId?: string): Promise<QoderVideoTaskInfo>
+  downloadVideo?(videoUrl: string, signal?: AbortSignal): Promise<QoderVideoDownloadResult>
   searchWeb(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult>
 }
 

@@ -1,7 +1,7 @@
 /** Deep module owning all communication with Qoder. */
 
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
+import type { AttachmentStore, RequestImageAttachment } from '@deepseek-ai/dsh-attachment'
 import { QoderAuthManager } from './auth.ts'
 import type { QoderCatalogModel } from '../catalog.ts'
 import type { QoderRegion } from './endpoints.ts'
@@ -21,6 +21,8 @@ import { QoderImageUploader } from './image-upload.ts'
 import { QoderUsageReader } from './account-reader.ts'
 import { searchImages, generateImage, validateImageSearch, validateImageGeneration, type ImageToolDependencies } from './image-tools.ts'
 import type { QoderImageSearchRequest, QoderImageSearchResult, QoderImageGenerationRequest, QoderImageGenerationResult } from '../images.ts'
+import { submitVideo, getVideoTask, downloadVideo, validateVideoGeneration, validateVideoTaskId, type VideoToolDependencies } from './video-tools.ts'
+import type { QoderVideoDownloadResult, QoderVideoSubmitRequest, QoderVideoSubmitResult, QoderVideoTaskInfo } from '../videos.ts'
 import { QoderSearchClient } from './search.ts'
 import type { WebSearchRequest, WebSearchResult } from '@deepseek-ai/dsh-web'
 import type { QoderAccountInfo } from '../account.ts'
@@ -255,6 +257,48 @@ export class DefaultQoderTransport implements QoderTransport {
     validateImageGeneration(request)
     const hostRun = request.hostRun ?? (request.sessionId === undefined ? undefined : this.captureQueueLeaseOwner?.(request.sessionId)?.run)
     return generateImage({ ...request, hostRun }, await this.imageToolDependencies(signal, hostRun), signal)
+  }
+
+  async submitVideo(request: QoderVideoSubmitRequest, signal?: AbortSignal): Promise<QoderVideoSubmitResult> {
+    validateVideoGeneration(request)
+    const hostRun = request.hostRun ?? (request.sessionId === undefined ? undefined : this.captureQueueLeaseOwner?.(request.sessionId)?.run)
+    return submitVideo({ ...request, hostRun }, await this.videoToolDependencies(signal, hostRun), signal)
+  }
+
+  async getVideoTask(taskId: string, signal?: AbortSignal, sessionId?: string): Promise<QoderVideoTaskInfo> {
+    const validTaskId = validateVideoTaskId(taskId)
+    return getVideoTask(validTaskId, await this.videoToolDependencies(signal), signal, sessionId)
+  }
+
+  async downloadVideo(videoUrl: string, signal?: AbortSignal): Promise<QoderVideoDownloadResult> {
+    return downloadVideo(videoUrl, { logger: this.logger }, signal)
+  }
+
+  private async videoToolDependencies(signal?: AbortSignal, hostRun?: QoderHostRun): Promise<VideoToolDependencies> {
+    const lease = await this.lease(signal)
+    const endpointRoute = this.resolveInferenceRoute(hostRun)
+    const rememberLease = async (nextSignal?: AbortSignal, rejectedToken?: string) => {
+      const credentials = await lease.resolve(nextSignal, rejectedToken)
+      this.credentialLeases.set(credentials, lease)
+      return credentials
+    }
+    return {
+      fetch: this.fetchImpl,
+      region: this.region,
+      logger: this.logger,
+      endpointRoute,
+      resolveCredentials: nextSignal => rememberLease(nextSignal),
+      refreshCredentials: (rejected, nextSignal) => rememberLease(nextSignal, rejected.authToken),
+      publishInputImage: (data, mediaType, credentials, nextSignal) => this.imageUploader.resolveImageUrl({
+        data,
+        mediaType: mediaType as RequestImageAttachment['mediaType'],
+      }, credentials, nextSignal),
+      assertDispatchAllowed: hostRun?.assertDispatchAllowed,
+      onBusinessRequest: request => retainQoderBusiness(hostRun, request, {
+        fetch: this.fetchImpl, region: this.region, logger: this.logger, inferenceRoute: endpointRoute,
+        resolveCredentials: (nextSignal, rejectedToken) => lease.resolve(nextSignal, rejectedToken),
+      }),
+    }
   }
 
   private async imageToolDependencies(signal?: AbortSignal, hostRun?: QoderHostRun): Promise<ImageToolDependencies> {

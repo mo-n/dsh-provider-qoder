@@ -592,16 +592,18 @@ test('client settings mounts with declared services and reports rejected writes'
   assert.equal((await operations.storeSetting('webSearchMode', 'disabled')).ok, false)
   assert.equal((await operations.storeSetting('imageSearchEnabled', false)).ok, false)
   assert.equal((await operations.storeSetting('imageGenEnabled', false)).ok, false)
+  assert.equal((await operations.storeSetting('videoGenEnabled', false)).ok, false)
   assert.equal((await operations.storeSetting('showContextSelect', false)).ok, false)
   accepted = true
   assert.equal((await operations.storeSetting('imageSearchEnabled', true)).ok, true)
   assert.equal((await operations.storeSetting('imageGenEnabled', true)).ok, true)
+  assert.equal((await operations.storeSetting('videoGenEnabled', true)).ok, true)
   assert.equal((await operations.storeSetting('showContextSelect', true)).ok, true)
   assert.deepEqual(JSON.parse(JSON.stringify(writes.slice(4))), [
-    ['imageSearchEnabled', false], ['imageGenEnabled', false], ['showContextSelect', false],
-    ['imageSearchEnabled', true], ['imageGenEnabled', true], ['showContextSelect', true],
+    ['imageSearchEnabled', false], ['imageGenEnabled', false], ['videoGenEnabled', false], ['showContextSelect', false],
+    ['imageSearchEnabled', true], ['imageGenEnabled', true], ['videoGenEnabled', true], ['showContextSelect', true],
   ])
-  assert.equal(writes.length, 10)
+  assert.equal(writes.length, 12)
   assert.deepEqual(JSON.parse(JSON.stringify(writes[2])), [{
     op: 'set', path: ['modelsByRegion', 'china'], value: [],
   }])

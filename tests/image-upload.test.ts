@@ -422,3 +422,24 @@ test('default upload request_id and multipart boundary omit UUID hyphens', async
   assert.match(seenUrl.searchParams.get('request_id') ?? '', /^[0-9a-f]{32}$/u)
   assert.match(contentType, /^multipart\/form-data; boundary=----qodercli-[0-9a-f]{32}$/u)
 })
+
+test('image upload debug logs redact signed query parameters for succeeded and cache hit entries', async () => {
+  const signedUrl = 'https://statics.qoder.com/cloud/demo.png?sign=supersecret-sign&time=1797823835&Expires=1800415835&location=qoder-southeast'
+  const logs: Array<{ message: string; payload: unknown }> = []
+  const uploader = new QoderImageUploader({
+    logger: { debug: (message: string, payload?: unknown) => { logs.push({ message, payload }) } },
+    fetch: (async () => new Response(JSON.stringify({ result: { oss_url: signedUrl } }))) as typeof fetch,
+  })
+
+  assert.equal(await uploader.resolveImageUrl(requestImage(), credentials), signedUrl)
+  assert.equal(await uploader.resolveImageUrl(requestImage(), credentials), signedUrl)
+
+  const succeeded = logs.find(entry => entry.message === '[image-upload] succeeded')
+  const cacheHit = logs.find(entry => entry.message === '[image-upload] cache hit')
+  assert.ok(succeeded)
+  assert.ok(cacheHit)
+  assert.ok(!JSON.stringify(succeeded.payload).includes('supersecret-sign'))
+  assert.ok(!JSON.stringify(cacheHit.payload).includes('supersecret-sign'))
+  assert.match(String((succeeded.payload as { url?: string }).url), /sign=REDACTED/u)
+  assert.match(String((cacheHit.payload as { url?: string }).url), /sign=REDACTED/u)
+})

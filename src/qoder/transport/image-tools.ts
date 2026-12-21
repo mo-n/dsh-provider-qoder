@@ -246,19 +246,26 @@ async function downloadUrl(raw: string, deps: ImageToolDependencies, signal: Abo
 /** Connect to a checked address while preserving the original hostname/TLS SNI.
  * Native HTTP(S) never follows redirects and never performs another DNS lookup.
  */
-export function pinnedDownload(url: string, init: RequestInit, addresses: readonly string[], requestImpl: typeof httpsRequest = new URL(url).protocol === 'http:' ? httpRequest : httpsRequest): Promise<Response> {
+export function pinnedDownload(
+  url: string,
+  init: RequestInit,
+  addresses: readonly string[],
+  requestImpl: typeof httpsRequest = new URL(url).protocol === 'http:' ? httpRequest : httpsRequest,
+  label: 'image' | 'video' = 'image',
+): Promise<Response> {
   const signal = init.signal
   const candidates = [...new Set(addresses)]
-  if (!candidates.length || candidates.some(address => !isPublicIpAddress(address))) return Promise.reject(new Error('Unsafe image address'))
+  if (!candidates.length || candidates.some(address => !isPublicIpAddress(address))) return Promise.reject(new Error(`Unsafe ${label} address`))
   const attempt = (address: string): Promise<Response> => new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return }
     let responded = false
+    const accept = new Headers(init.headers).get('accept') ?? 'image/*'
     const request = requestImpl(url, {
       method: 'GET',
       // Do not reuse a socket opened under another caller's DNS policy.
       agent: false,
       signal: signal ?? undefined,
-      headers: { Accept: 'image/*', 'Accept-Encoding': 'identity' },
+      headers: { Accept: accept, 'Accept-Encoding': 'identity' },
       lookup: (_hostname, options, callback) => {
         // Node may ask for all addresses for automatic family selection.
         if (options.all) callback(null, [{ address, family: isIP(address) }])
@@ -293,7 +300,7 @@ export function pinnedDownload(url: string, init: RequestInit, addresses: readon
         lastError = error
       }
     }
-    throw lastError ?? new Error('Image download failed')
+    throw lastError ?? new Error(`${label === 'video' ? 'Video' : 'Image'} download failed`)
   })()
 }
 function imageMediaType(bytes: Uint8Array): string {

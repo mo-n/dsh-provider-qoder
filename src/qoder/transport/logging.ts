@@ -7,7 +7,7 @@ export interface QoderLogger {
 }
 
 const sensitiveKey = /(?:authorization|credential|password|secret|token|machine[_-]?code)/iu
-const sensitiveQueryKey = /(?:authorization|credential|password|secret|token|verifier|machine[_-]?code)/iu
+const sensitiveQueryKey = /(?:authorization|credential|password|secret|token|verifier|machine[_-]?code|^(?:sign|sig|signature)$|x-(?:oss|amz)-signature)/iu
 const identifierKey = /^(?:accountId|id|uid|userId|user_id)$/iu
 const tokenValue = /\b(?:jrt|jt|pt)-[\w.-]+\b/giu
 const bearerValue = /Bearer\s+[^\s,;]+/giu
