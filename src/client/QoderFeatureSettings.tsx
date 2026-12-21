@@ -36,6 +36,7 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
   const committedRef = useRef(new Map<FeatureKey, QoderModelSettingsSnapshot>())
   const queuedRef = useRef(new Map<FeatureKey, FeatureValueMap[FeatureKey]>())
   const inFlightRef = useRef<{ key: FeatureKey; value: FeatureValueMap[FeatureKey] } | undefined>(undefined)
+  const failedKeyRef = useRef<FeatureKey | undefined>(undefined)
   const drainingRef = useRef(false)
   const snapshotRef = useRef(snapshot)
   snapshotRef.current = snapshot
@@ -79,6 +80,7 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
         }
         inFlightRef.current = undefined
         if (failureNotice !== undefined) {
+          failedKeyRef.current = key
           if (!queuedRef.current.has(key)) {
             delete optimisticRef.current[key]
             if (mounted.current) setOptimistic({ ...optimisticRef.current })
@@ -92,7 +94,10 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
           }
           if (mounted.current) {
             setOptimistic({ ...optimisticRef.current })
-            setFailed(undefined)
+            if (failedKeyRef.current === key) {
+              failedKeyRef.current = undefined
+              setFailed(undefined)
+            }
           }
         }
       }
@@ -115,7 +120,10 @@ export function QoderFeatureSettings({ operations, snapshot, t }: Pick<QoderCred
     optimisticRef.current = { ...optimisticRef.current, [key]: value }
     queuedRef.current.set(key, value)
     setOptimistic({ ...optimisticRef.current })
-    setFailed(undefined)
+    if (failedKeyRef.current === key) {
+      failedKeyRef.current = undefined
+      setFailed(undefined)
+    }
     void drain()
   }
 

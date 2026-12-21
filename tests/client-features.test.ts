@@ -140,12 +140,21 @@ test('feature writes apply optimistically, serialize in background, cancel rever
   assert.equal(resolvers.length, 2)
   assert.deepEqual([resolvers[1].key, resolvers[1].value], [secondKey, false])
 
-  // Accepting the second write keeps its optimistic value until a newer host snapshot arrives.
+  // Accepting the second write keeps its optimistic value and must not clear the first key's failure notice.
   resolvers[1].resolve(true)
   await ui.settle()
   assert.equal(ui.controls()[2].props.checked, false)
-  assert.doesNotMatch(ui.text(), /Failed to save/)
+  assert.match(ui.text(), /Failed to save the feature setting/)
   assert.equal(resolvers.length, 2, 'reverted queued toggle must not send a redundant write')
+
+  // Retrying the failed key clears its failure notice once accepted.
+  ;(ui.controls()[1].props.onChange as (enabled: boolean) => void)(false)
+  await ui.settle()
+  assert.equal(resolvers.length, 3)
+  assert.doesNotMatch(ui.text(), /Failed to save/)
+  resolvers[2].resolve(true)
+  await ui.settle()
+  assert.doesNotMatch(ui.text(), /Failed to save/)
 
   // Once a newer host snapshot arrives, the authoritative snapshot value wins.
   ui.update({ value: { [secondKey]: false } })
