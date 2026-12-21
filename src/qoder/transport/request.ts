@@ -20,6 +20,27 @@ export function opaqueCredentialKey(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
+export function safeUpstreamCode(raw: string): string | undefined {
+  let value: unknown
+  try { value = JSON.parse(raw) } catch { return undefined }
+  const visit = (candidate: unknown, depth = 0): string | undefined => {
+    if (depth > 4 || candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) return undefined
+    const object = candidate as Record<string, unknown>
+    for (const key of ['code', 'error_code', 'errorCode', 'errCode']) {
+      const field = object[key]
+      const normalized = typeof field === 'number' && Number.isFinite(field) ? String(field)
+        : typeof field === 'string' ? field.trim() : undefined
+      if (normalized && /^-?\d{1,16}$/u.test(normalized) && !/^-?0+$/u.test(normalized)) return normalized
+    }
+    for (const key of ['error', 'details', 'data', 'payload', 'body']) {
+      const nested = visit(object[key], depth + 1)
+      if (nested) return nested
+    }
+    return undefined
+  }
+  return visit(value)
+}
+
 /** Race an asynchronous operation against an optional `AbortSignal`. */
 export async function awaitWithAbort<T>(
   operation: Promise<T> | T,

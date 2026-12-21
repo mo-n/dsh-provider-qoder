@@ -29,6 +29,8 @@ test('returned image response diagnostics expose URL rejection without signed or
     ['https://user:secret@images.example.com/private', 'URL_CREDENTIALS'],
     ['https://host/private', 'UNQUALIFIED_HOST'],
     ['https://host.internal/private', 'LOCAL_HOST'],
+    ['https://localhost./private', 'LOCAL_HOST'],
+    ['https://host.internal./private', 'LOCAL_HOST'],
     ['data:image/png,secret', 'INVALID_DATA_URL'],
     ['not a URL secret', 'INVALID_URL'],
   ]) {

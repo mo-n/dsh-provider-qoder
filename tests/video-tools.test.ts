@@ -21,6 +21,8 @@ function fixture(options: {
   failSave?: boolean
   noPath?: boolean
   localFiles?: Record<string, Uint8Array>
+  pollInitialDelayMs?: number
+  pollIntervalMs?: number
   pollDeadlineMs?: number
   nowStepMs?: number
 } = {}) {
@@ -31,13 +33,15 @@ function fixture(options: {
   const submitted: QoderVideoSubmitRequest[] = []
   const getCalls: string[] = []
   const downloadCalls: string[] = []
+  const resolvedCalls: Array<{ path: string; cwd?: string }> = []
   let enabled = true
   let currentTime = 0
+  let nowStepMs = options.nowStepMs
   let submitImpl = async (req: QoderVideoSubmitRequest) => {
     submitted.push(req)
     return { taskId: 'vt-1', requestId: 'req-1', model: 'wan30', seconds: req.durationSeconds ?? 5, size: req.size }
   }
-  let getImpl = async (taskId: string): Promise<QoderVideoTaskInfo> => {
+  let getImpl = async (taskId: string, _signal?: AbortSignal): Promise<QoderVideoTaskInfo> => {
     getCalls.push(taskId)
     return { taskId, status: 'completed', model: 'wan30', seconds: 5, size: '1280x720', videoUrl: 'https://cdn.example/video.mp4?sig=topsecret' }
   }
@@ -48,13 +52,16 @@ function fixture(options: {
 
   const transport = {
     submitVideo: (req: QoderVideoSubmitRequest) => submitImpl(req),
-    getVideoTask: (taskId: string) => getImpl(taskId),
+    getVideoTask: (taskId: string, signal?: AbortSignal) => getImpl(taskId, signal),
     downloadVideo: (url: string) => downloadImpl(url),
   } as unknown as QoderTransport
 
   const fs = {
     processPathFromHostPath: (hostPath: string) => options.noPath ? undefined : hostPath,
-    resolve: async (path: string) => ({ targetKey: path }),
+    resolve: async (path: string, opts?: { cwd?: string }) => {
+      resolvedCalls.push({ path, cwd: opts?.cwd })
+      return { targetKey: path }
+    },
     readBytes: async (target: { targetKey: string }) => {
       const data = options.localFiles?.[target.targetKey]
       if (!data) throw new Error(`ENOENT: ${target.targetKey}`)
@@ -103,21 +110,22 @@ function fixture(options: {
     resolveTransport: () => transport,
     getVideoGenEnabled: () => enabled,
     captureHostRun: () => ({ id: 'run-1' }),
-    pollInitialDelayMs: 5,
-    pollIntervalMs: 5,
+    pollInitialDelayMs: options.pollInitialDelayMs ?? 5,
+    pollIntervalMs: options.pollIntervalMs ?? 5,
     pollDeadlineMs: options.pollDeadlineMs ?? 50,
     now: () => currentTime,
-    sleep: async ms => { currentTime += options.nowStepMs ?? ms },
+    sleep: async ms => { currentTime += nowStepMs ?? ms },
   })
 
   const controller = new AbortController()
   const exec = { signal: controller.signal, agent: { session: { id: 'sess-1' } } } as ToolRunContext
   return {
-    tools, saved, logs, submitted, getCalls, downloadCalls, exec, controller,
+    tools, saved, logs, submitted, getCalls, downloadCalls, resolvedCalls, exec, controller,
     setEnabled(value: boolean) { enabled = value; binding.refresh() },
     setSubmit(fn: typeof submitImpl) { submitImpl = fn },
     setGet(fn: typeof getImpl) { getImpl = fn },
     setDownload(fn: typeof downloadImpl) { downloadImpl = fn },
+    resetClock(stepMs?: number) { currentTime = 0; if (stepMs !== undefined) nowStepMs = stepMs },
     dispose() { for (const dispose of effects.reverse()) dispose() },
   }
 }
@@ -399,53 +407,10 @@ test('saveVideoArtifact closes download stream on pre-iteration errors, aborts, 
 
 test('VideoGen polling retries transient errors with safe diagnostics and fails fast on permanent HTTP errors', async () => {
   const { QoderLlmError } = await import('../src/qoder/errors.ts')
-  const tools = new Map<string, ToolDefinition>()
-  const warns: Array<{ msg: string; detail: Record<string, unknown> }> = []
+  const f = fixture({ pollInitialDelayMs: 10, pollIntervalMs: 10, pollDeadlineMs: 1000 })
   let pollAttempt = 0
-  let getImpl = async (taskId: string): Promise<QoderVideoTaskInfo> => ({ taskId, status: 'in_progress' })
-
-  const transport = {
-    submitVideo: async () => ({ taskId: 'vt-poll', requestId: 'req-poll', model: 'wan30', seconds: 5 }),
-    getVideoTask: (taskId: string) => {
-      pollAttempt++
-      return getImpl(taskId)
-    },
-    downloadVideo: async () => ({ mediaType: 'video/mp4', stream: chunksOf(mp4Bytes) }),
-  } as unknown as QoderTransport
-
-  const ctx = {
-    tools: { register: (t: ToolDefinition) => { tools.set(t.name, t); return () => tools.delete(t.name) } },
-    attachments: {
-      fileHostPath: ({ name }: { name: string }) => `/attachments/${name}`,
-      saveFileStream: async ({ name }: { name: string }) => ({ attachmentId: 'att-poll', name, bytes: mp4Bytes.byteLength }),
-    },
-    get: () => ({ processPathFromHostPath: (p: string) => p }),
-    inject: (_deps: string[], cb: (c: unknown) => void) => cb(ctx),
-    effect: () => {},
-  }
-
-  let nowMs = 0
-  bindQoderVideoTools(ctx as unknown as Context, {
-    logger: {
-      warn: (msg: string, detail?: unknown) => {
-        warns.push({ msg, detail: (detail ?? {}) as Record<string, unknown> })
-      },
-    },
-    resolveTransport: () => transport,
-    getVideoGenEnabled: () => true,
-    pollInitialDelayMs: 10,
-    pollIntervalMs: 10,
-    pollDeadlineMs: 1000,
-    now: () => nowMs,
-    sleep: async ms => { nowMs += ms },
-  })
-
-  const execCtx = {
-    signal: new AbortController().signal,
-    agent: { session: { id: 'sess-poll' } },
-  } as unknown as ToolRunContext
-
-  getImpl = async taskId => {
+  f.setGet(async taskId => {
+    pollAttempt++
     if (pollAttempt === 1) {
       throw new QoderLlmError('transient reset', 'TRANSPORT', { cause: Object.assign(new Error('socket'), { code: 'ECONNRESET' }) })
     }
@@ -456,82 +421,58 @@ test('VideoGen polling retries transient errors with safe diagnostics and fails 
       throw err
     }
     return { taskId, status: 'completed', videoUrl: 'https://cdn.example/video.mp4?sign=secret' }
-  }
-  const recovered = await tools.get('VideoGen')!.execute({
+  })
+
+  const recovered = await f.tools.get('VideoGen')!.execute({
     name: 'recovered',
     mode: 'text_to_video',
     prompt: 'Recover from transient errors',
-  }, execCtx) as Record<string, unknown>
+  }, f.exec) as Record<string, unknown>
   assert.equal(recovered.status, 'completed')
+  const warns = f.logs.filter(l => l.level === 'warn')
   assert.equal(warns.length, 2)
-  assert.equal(warns[0].detail.reason, 'Video request transport failed')
-  assert.equal(warns[0].detail.errorCode, 'ECONNRESET')
-  assert.equal(warns[1].detail.reason, 'Video request failed (HTTP 503)')
-  assert.equal(warns[1].detail.httpStatus, 503)
-  assert.equal(warns[1].detail.upstreamCode, '5030')
+  assert.equal(warns[0].details.reason, 'Video request transport failed')
+  assert.equal(warns[0].details.errorCode, 'ECONNRESET')
+  assert.equal(warns[1].details.reason, 'Video request failed (HTTP 503)')
+  assert.equal(warns[1].details.httpStatus, 503)
+  assert.equal(warns[1].details.upstreamCode, '5030')
 
   for (const status of [403, 404]) {
     pollAttempt = 0
-    nowMs = 0
-    warns.length = 0
-    getImpl = async () => {
+    f.resetClock()
+    f.logs.length = 0
+    f.setGet(async () => {
+      pollAttempt++
       const err = new QoderLlmError(`http ${status}`, 'PROVIDER_ERROR')
       err.httpStatus = status
       throw err
-    }
+    })
     await assert.rejects(
-      tools.get('VideoGen')!.execute({
+      f.tools.get('VideoGen')!.execute({
         name: `perm-${status}`,
         mode: 'text_to_video',
         prompt: `Fail fast on ${status}`,
-      }, execCtx),
-      /video_id=vt-poll.*Do not call VideoGen again/u,
+      }, f.exec),
+      /video_id=vt-1.*Do not call VideoGen again/u,
     )
     assert.equal(pollAttempt, 1)
-    assert.equal(warns.length, 0)
+    assert.equal(f.logs.filter(l => l.level === 'warn').length, 0)
   }
+  f.dispose()
 })
 
 test('VideoGen forwards session cwd, enforces polling deadline after sleep and during status fetch, and VideoGenRetrieve wraps cancellation', async () => {
-  const resolvedCalls: Array<{ path: string; cwd?: string }> = []
-  const tools = new Map<string, ToolDefinition>()
-  let nowMs = 0
-  let getCalls = 0
-  let getImpl = async (taskId: string, _signal?: AbortSignal): Promise<QoderVideoTaskInfo> => ({ taskId, status: 'in_progress' })
-  let sleepStep = 20
-
-  const transport = {
-    submitVideo: async () => ({ taskId: 'vt-cwd', requestId: 'req-cwd', model: 'wan30', seconds: 5 }),
-    getVideoTask: (taskId: string, signal?: AbortSignal) => {
-      getCalls++
-      return getImpl(taskId, signal)
-    },
-    downloadVideo: async () => ({ mediaType: 'video/mp4', stream: chunksOf(mp4Bytes) }),
-  } as unknown as QoderTransport
-
-  const ctx = {
-    tools: { register: (t: ToolDefinition) => { tools.set(t.name, t); return () => tools.delete(t.name) } },
-    attachments: { fileHostPath: ({ name }: { name: string }) => `/attachments/${name}`, saveFileStream: async () => ({ attachmentId: 'a', name: 'v.mp4', bytes: 1 }) },
-    get: () => ({
-      processPathFromHostPath: (p: string) => p,
-      resolve: async (path: string, opts?: { cwd?: string }) => {
-        resolvedCalls.push({ path, cwd: opts?.cwd })
-        return { targetKey: path }
-      },
-      readBytes: async () => pngBytes,
-    }),
-    inject: (_deps: string[], cb: (c: unknown) => void) => cb(ctx),
-    effect: () => {},
-  }
-
-  bindQoderVideoTools(ctx as unknown as Context, {
-    resolveTransport: () => transport,
-    getVideoGenEnabled: () => true,
+  const f = fixture({
+    localFiles: { 'frame.png': pngBytes },
     pollInitialDelayMs: 20,
     pollIntervalMs: 20,
     pollDeadlineMs: 20,
-    now: () => nowMs,
-    sleep: async ms => { nowMs += sleepStep > 0 ? sleepStep : ms },
+    nowStepMs: 20,
+  })
+  let getCalls = 0
+  f.setGet(async taskId => {
+    getCalls++
+    return { taskId, status: 'in_progress' }
   })
 
   const execWithCwd = {
@@ -540,27 +481,27 @@ test('VideoGen forwards session cwd, enforces polling deadline after sleep and d
   } as unknown as ToolRunContext
 
   // sleep consumes the full 20ms deadline -> must not issue getVideoTask
-  const out = await tools.get('VideoGen')!.execute({
+  const out = await f.tools.get('VideoGen')!.execute({
     name: 'cwd-video',
     mode: 'first_frame_to_video',
     prompt: 'Relative frame',
     media: { first_frame: { type: 'image', source: 'frame.png' } },
   }, execWithCwd) as Record<string, unknown>
-  assert.deepEqual(resolvedCalls, [{ path: 'frame.png', cwd: '/workspace/project' }])
+  assert.deepEqual(f.resolvedCalls, [{ path: 'frame.png', cwd: '/workspace/project' }])
   assert.equal(getCalls, 0)
   assert.equal(out.status, 'queued')
 
   // In-flight getVideoTask hits remaining polling budget timeout -> returns last pending status
-  nowMs = 0
-  sleepStep = 5
+  f.resetClock(5)
   getCalls = 0
-  getImpl = async (taskId, signal) => {
+  f.setGet(async (taskId, signal) => {
+    getCalls++
     if (getCalls === 1) return { taskId, status: 'in_progress' }
     return new Promise((_resolve, reject) => {
       signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
     })
-  }
-  const timedOutRetrieve = await tools.get('VideoGenRetrieve')!.execute({ video_id: 'vt-timeout', wait: true }, {
+  })
+  const timedOutRetrieve = await f.tools.get('VideoGenRetrieve')!.execute({ video_id: 'vt-timeout', wait: true }, {
     signal: new AbortController().signal,
     agent: { session: { id: 'sess-timeout' } },
   } as unknown as ToolRunContext) as Record<string, unknown>
@@ -568,21 +509,22 @@ test('VideoGen forwards session cwd, enforces polling deadline after sleep and d
 
   // Caller cancellation during VideoGenRetrieve wait preserves video_id guidance
   const cancelController = new AbortController()
-  nowMs = 0
-  sleepStep = 5
-  getImpl = async (taskId, signal) => {
+  f.resetClock(5)
+  getCalls = 0
+  f.setGet(async (taskId, signal) => {
+    getCalls++
     if (getCalls === 2) {
       cancelController.abort(new DOMException('Cancelled', 'AbortError'))
       signal?.throwIfAborted()
     }
     return { taskId, status: 'in_progress' }
-  }
-  getCalls = 0
+  })
   await assert.rejects(
-    tools.get('VideoGenRetrieve')!.execute({ video_id: 'vt-cancel', wait: true }, {
+    f.tools.get('VideoGenRetrieve')!.execute({ video_id: 'vt-cancel', wait: true }, {
       signal: cancelController.signal,
       agent: { session: { id: 'sess-cancel' } },
     } as unknown as ToolRunContext),
     /video_id=vt-cancel.*VideoGenRetrieve/,
   )
+  f.dispose()
 })

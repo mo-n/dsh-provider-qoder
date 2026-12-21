@@ -1,3 +1,5 @@
+import { checkPublicWebHostname } from './pinned-download.ts'
+
 /** Image responses can contain signed URLs, echoed prompts and arbitrary credentials. */
 export function inspectImageUrl(raw: string) {
   if (/^data:/iu.test(raw)) {
@@ -9,8 +11,7 @@ export function inspectImageUrl(raw: string) {
   try { url = new URL(raw) } catch { return { rejection: 'INVALID_URL' } }
   const rejection = url.protocol !== 'https:' && url.protocol !== 'http:' ? 'UNSUPPORTED_PROTOCOL'
     : url.username || url.password ? 'URL_CREDENTIALS'
-      : !url.hostname.includes('.') && !url.hostname.includes(':') ? 'UNQUALIFIED_HOST'
-        : /(?:^|\.)(?:localhost|local|internal|test|invalid)$/iu.test(url.hostname) ? 'LOCAL_HOST' : undefined
+      : checkPublicWebHostname(url.hostname)
   // Non-web schemes may put arbitrary content in their hostname or protocol.
   const web = url.protocol === 'https:' || url.protocol === 'http:'
   return {

@@ -1,24 +1,21 @@
 /** Qoder image search, generation, and download protocols. */
 import { randomUUID } from 'node:crypto'
-import { isIP } from 'node:net'
-import { lookup } from 'node:dns/promises'
-import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
-import { Readable } from 'node:stream'
 import { QoderLlmError } from '../errors.ts'
 import { imageFailureDetails, QoderImageDeliveryError, QoderImageSearchError, type QoderImageGenerationRequest, type QoderImageGenerationResult, type QoderImageSearchRequest, type QoderImageSearchResult, type QoderImageSearchItem } from '../images.ts'
 import type { QoderLogger } from './logging.ts'
 import { imageResponseDiagnostic, inspectImageUrl } from './image-diagnostics.ts'
 import type { QoderEndpointRoute } from './endpoint-discovery.ts'
 import { getQoderImageToolUrl, type QoderRegion } from './endpoints.ts'
-import { isPublicIpAddress } from './public-ip.ts'
+import { abortableOperation, pinnedDownload, resolvePinnedDownloadTarget } from './pinned-download.ts'
 import { buildAuthHeaders, type CosyCredentials } from './wire/cosy.ts'
 import { qoderEncodeBody } from './wire/encoding.ts'
 import { qoderTurnTracker, qoderSessionId } from './wire/prepare.ts'
 import { qoderIdeVersion } from './wire/client-identity.ts'
-import { defaultMaxErrorBytes, defaultMaxJsonBytes, readLimitedText } from './request.ts'
+import { defaultMaxErrorBytes, defaultMaxJsonBytes, readLimitedText, safeUpstreamCode } from './request.ts'
 import type { QoderBusinessRequest } from './business-finish.ts'
 import type { QoderBusiness } from './wire/model-types.ts'
+
+export { pinnedDownload } from './pinned-download.ts'
 
 type Obj = Record<string, unknown>
 const record = (value: unknown): Obj | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Obj : undefined
@@ -29,26 +26,6 @@ const maxImageRedirects = 5
 const imageDownloadTimeoutMs = 600_000
 const imageErrorDiagnosticTimeoutMs = 1_000
 function string(value: unknown): string | undefined { return typeof value === 'string' && value.trim() ? value.trim() : undefined }
-function safeUpstreamCode(raw: string): string | undefined {
-  let value: unknown
-  try { value = JSON.parse(raw) } catch { return undefined }
-  const visit = (candidate: unknown, depth = 0): string | undefined => {
-    if (depth > 4 || candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) return undefined
-    const object = candidate as Record<string, unknown>
-    for (const key of ['code', 'error_code', 'errorCode', 'errCode']) {
-      const field = object[key]
-      const normalized = typeof field === 'number' && Number.isFinite(field) ? String(field)
-        : typeof field === 'string' ? field.trim() : undefined
-      if (normalized && /^-?\d{1,16}$/u.test(normalized) && !/^-?0+$/u.test(normalized)) return normalized
-    }
-    for (const key of ['error', 'details', 'data', 'payload', 'body']) {
-      const nested = visit(object[key], depth + 1)
-      if (nested) return nested
-    }
-    return undefined
-  }
-  return visit(value)
-}
 function pick(value: Obj, keys: string[]): string | undefined {
   for (const key of keys) { const found = string(value[key]); if (found) return found }
 }
@@ -228,81 +205,6 @@ export async function searchImages(request: QoderImageSearchRequest, deps: Image
     throw new QoderImageSearchError(auth ? 'auth' : 'http', requestId, { httpStatus })
   }
 }
-async function downloadUrl(raw: string, deps: ImageToolDependencies, signal: AbortSignal, onValidated?: (hostname: string) => void): Promise<{ url: string; addresses: readonly string[] }> {
-  const diagnostic = inspectImageUrl(raw)
-  if (diagnostic.rejection || diagnostic.protocol === 'data:') throw new Error('Unsafe image URL')
-  const url = new URL(raw)
-  onValidated?.(url.hostname)
-  const hostname = url.hostname.replace(/^\[|\]$/gu, '')
-  if (isIP(hostname)) {
-    if (!isPublicIpAddress(hostname)) throw new Error('Unsafe image address')
-    return { url: url.href, addresses: [hostname] }
-  }
-  const lookupAddresses = deps.resolveDownloadAddresses ?? (async (hostname: string) => (await lookup(hostname, { all: true, verbatim: true })).map(entry => entry.address))
-  const addresses = await abortableImageOperation(lookupAddresses(url.hostname), signal)
-  if (!addresses.length || addresses.some(address => !isPublicIpAddress(address))) throw new Error('Unsafe image address')
-  return { url: url.href, addresses }
-}
-/** Connect to a checked address while preserving the original hostname/TLS SNI.
- * Native HTTP(S) never follows redirects and never performs another DNS lookup.
- */
-export function pinnedDownload(
-  url: string,
-  init: RequestInit,
-  addresses: readonly string[],
-  requestImpl: typeof httpsRequest = new URL(url).protocol === 'http:' ? httpRequest : httpsRequest,
-  label: 'image' | 'video' = 'image',
-): Promise<Response> {
-  const signal = init.signal
-  const candidates = [...new Set(addresses)]
-  if (!candidates.length || candidates.some(address => !isPublicIpAddress(address))) return Promise.reject(new Error(`Unsafe ${label} address`))
-  const attempt = (address: string): Promise<Response> => new Promise((resolve, reject) => {
-    if (signal?.aborted) { reject(signal.reason); return }
-    let responded = false
-    const accept = new Headers(init.headers).get('accept') ?? 'image/*'
-    const request = requestImpl(url, {
-      method: 'GET',
-      // Do not reuse a socket opened under another caller's DNS policy.
-      agent: false,
-      signal: signal ?? undefined,
-      headers: { Accept: accept, 'Accept-Encoding': 'identity' },
-      lookup: (_hostname, options, callback) => {
-        // Node may ask for all addresses for automatic family selection.
-        if (options.all) callback(null, [{ address, family: isIP(address) }])
-        else callback(null, address, isIP(address))
-      },
-    }, response => {
-      responded = true
-      const headers = new Headers()
-      for (const [name, value] of Object.entries(response.headers)) {
-        if (Array.isArray(value)) for (const item of value) headers.append(name, item)
-        else if (value !== undefined) headers.set(name, value)
-      }
-      const status = response.statusCode ?? 502
-      if ([204, 205, 304].includes(status)) {
-        response.resume()
-        resolve(new Response(null, { status, headers }))
-      } else {
-        resolve(new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers }))
-      }
-    })
-    request.once('error', error => {
-      // Retry only failures that happen before receiving an HTTP response.
-      if (!responded) reject(error)
-    })
-    request.end()
-  })
-  return (async () => {
-    let lastError: unknown
-    for (const address of candidates) {
-      try { return await attempt(address) } catch (error) {
-        if (signal?.aborted) throw signal.reason ?? error
-        lastError = error
-      }
-    }
-    throw lastError ?? new Error(`${label === 'video' ? 'Video' : 'Image'} download failed`)
-  })()
-}
 function imageMediaType(bytes: Uint8Array): string {
   const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (!b.length) throw new Error('Generated image is empty')
@@ -314,16 +216,6 @@ function imageMediaType(bytes: Uint8Array): string {
   if (b.length >= 6 && /^GIF8[79]a$/u.test(b.toString('ascii', 0, 6))) return 'image/gif'
   if (b.length >= 12 && b.toString('ascii', 4, 8) === 'ftyp' && ['avif', 'avis'].includes(b.toString('ascii', 8, 12))) return 'image/avif'
   throw new Error('Generated result is not a supported raster image')
-}
-
-/** Abort even when an injected DNS/download/stream implementation is stalled. */
-function abortableImageOperation<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason)
-    signal.addEventListener('abort', onAbort, { once: true })
-    operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
-    if (signal.aborted) onAbort()
-  })
 }
 
 async function readLimitedImageError(response: Response, signal: AbortSignal, label: string): Promise<string> {
@@ -339,7 +231,7 @@ async function readLimitedImageError(response: Response, signal: AbortSignal, la
   let text = ''
   try {
     while (true) {
-      const { done, value } = await abortableImageOperation(reader.read(), signal)
+      const { done, value } = await abortableOperation(reader.read(), signal)
       if (done) break
       bytes += value.byteLength
       if (bytes > defaultMaxErrorBytes) throw new QoderLlmError(`${label} exceeded its response size limit.`, 'MALFORMED_RESPONSE')
@@ -441,13 +333,17 @@ export async function generateImage(request: QoderImageGenerationRequest, deps: 
         begin('url-dns-validation')
         activeSignal.throwIfAborted()
         urlDiagnostic = inspectImageUrl(nextUrl)
-        const target = await downloadUrl(nextUrl, deps, activeSignal, hostname => {
-          debug('URL validated', { hostname, passed: true, redirects })
-          begin('dns-validation')
-        })
+        const target = await resolvePinnedDownloadTarget(nextUrl, {
+          label: 'image',
+          resolveAddresses: deps.resolveDownloadAddresses,
+          onValidated: hostname => {
+            debug('URL validated', { hostname, passed: true, redirects })
+            begin('dns-validation')
+          },
+        }, activeSignal)
         debug('URL and DNS validated', { hostname: new URL(target.url).hostname, addressCount: target.addresses.length, passed: true, redirects })
         begin('download')
-        const response = await abortableImageOperation((deps.download ?? pinnedDownload)(target.url, { signal: activeSignal, redirect: 'manual', credentials: 'omit', headers: { Accept: 'image/*', 'Accept-Encoding': 'identity' } }, target.addresses), activeSignal)
+        const response = await abortableOperation((deps.download ?? pinnedDownload)(target.url, { signal: activeSignal, redirect: 'manual', credentials: 'omit', headers: { Accept: 'image/*', 'Accept-Encoding': 'identity' } }, target.addresses), activeSignal)
         status = response.status
         const rawType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
         const contentType = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'text/html', 'application/json', 'application/octet-stream', 'binary/octet-stream'].includes(rawType ?? '') ? rawType : rawType ? 'other' : undefined
@@ -477,7 +373,7 @@ export async function generateImage(request: QoderImageGenerationRequest, deps: 
           try {
             while (true) {
               activeSignal.throwIfAborted()
-              const chunk = await abortableImageOperation(reader.read(), activeSignal)
+              const chunk = await abortableOperation(reader.read(), activeSignal)
               if (chunk.done) break
               length += chunk.value.length
               receivedBytes = length
