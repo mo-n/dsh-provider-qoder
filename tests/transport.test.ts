@@ -2,7 +2,8 @@ import { deferred, mockTime, nextTurn } from './helpers/timing.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { QoderTransportRuntime } from '../src/dsh/transport-runtime.ts'
+import { Config } from '../src/dsh/config.ts'
+import { QoderTransportRuntime, transportConfig } from '../src/dsh/transport-runtime.ts'
 import { QoderLlmError } from '../src/qoder/errors.ts'
 import { createQoderTransport } from '../src/qoder/transport/index.ts'
 import type { QoderImageAttachments } from '../src/qoder/transport/wire/translate.ts'
@@ -1162,4 +1163,40 @@ test('createQoderTransport forwards resolveMachineToken, outerProviders, and inc
   assert.equal(statusHeaders['Cosy-MachineToken'], 'factory-umid-token')
   assert.equal(statusHeaders['Cosy-MachineType'], undefined)
   assert.equal(statusHeaders['Cosy-MachineCode'], undefined)
+})
+
+test('transportConfig and QoderTransportRuntime forward includeEnterpriseByok into model discovery', async () => {
+  assert.equal(Config({}).includeEnterpriseByok, false)
+  assert.equal(transportConfig(Config({})).includeEnterpriseByok, false)
+  assert.equal(transportConfig(Config({ includeEnterpriseByok: true })).includeEnterpriseByok, true)
+
+  let catalogCalls = 0
+  const runtime = new QoderTransportRuntime(
+    Config({ endpointDiscovery: false, includeEnterpriseByok: false }),
+    (config, runtimeContext) => createQoderTransport({
+      ...config,
+      ...runtimeContext,
+      resolvePat: async () => 'pt-enterprise',
+      resolveMachineId: () => 'enterprise-machine',
+      fetch: (async (input: RequestInfo | URL) => {
+        const url = new URL(String(input))
+        if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-enterprise' })
+        if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'enterprise-user' })
+        if (url.pathname.endsWith('/model/list')) {
+          catalogCalls++
+          return Response.json({
+            assistant: [{ key: 'cmodel', enable: true, display_name: 'Cantus' }],
+            byok_enterprise: [{ key: 'ent-model', enable: true, display_name: 'Enterprise Model', source: 'organization' }],
+          })
+        }
+        throw new Error(`unexpected URL: ${url.href}`)
+      }) as typeof fetch,
+    }),
+  )
+
+  assert.deepEqual((await runtime.transport.discoverModels()).map(model => model.id), ['cmodel'])
+  assert.equal(runtime.update(Config({ endpointDiscovery: false, includeEnterpriseByok: false })), false)
+  assert.equal(runtime.update(Config({ endpointDiscovery: false, includeEnterpriseByok: true })), true)
+  assert.deepEqual((await runtime.transport.discoverModels()).map(model => model.id), ['cmodel', 'ent-model'])
+  assert.ok(catalogCalls >= 2)
 })
