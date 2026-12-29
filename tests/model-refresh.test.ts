@@ -71,7 +71,10 @@ test('model reads share discovery, cache for five minutes, and preserve enabled 
   const catalog = new QoderCatalogLifecycle({
     resolveTransport: () => remote,
     region: () => 'global',
-    configuredModels: () => [{ id: 'chosen', name: 'Chosen' }],
+    configuredModels: () => [
+      { id: 'chosen', name: 'Chosen' },
+      { id: 'hidden', name: 'Hidden', enabled: false },
+    ],
     onDiscovered: (source, models) => {
       assert.equal(source, remote)
       published.push(models)
@@ -82,9 +85,13 @@ test('model reads share discovery, cache for five minutes, and preserve enabled 
   const concurrent = adapter.listModels(QODER_PROVIDER_ID)
   await Promise.resolve()
   assert.equal(calls, 1)
-  complete([{ id: 'chosen', name: 'Chosen', priceFactor: 2 }, { id: 'disabled', name: 'Disabled' }])
+  complete([
+    { id: 'chosen', name: 'Chosen', priceFactor: 2 },
+    { id: 'hidden', name: 'Hidden', priceFactor: 5 },
+    { id: 'new-model', name: 'New model', priceFactor: 8 },
+  ])
   const initialModels = await first
-  assert.deepEqual(initialModels.map(model => model.id), ['chosen'])
+  assert.deepEqual(initialModels.map(model => model.id), ['chosen', 'new-model'])
   assert.deepEqual(await concurrent, initialModels)
   t.mock.timers.tick(299999)
   await adapter.listModels(QODER_PROVIDER_ID)

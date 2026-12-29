@@ -526,24 +526,31 @@ test('a settings update persists accepted catalog metadata without rediscovering
   assert.equal(discovery.mock.callCount(), 1)
 })
 
-test('automatic discovery persists rates without changing selection and refreshes after five minutes', async (t) => {
+test('automatic discovery syncs new models, preserves unchecked selection, and refreshes after five minutes', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 })
   let advertised: QoderCatalogModel[] = [
     { id: 'chosen', name: 'Remote name', priceFactor: 2, originalPriceFactor: 3, contextWindow: 200_000, maxTokens: 32_768 },
-    { id: 'disabled', name: 'Disabled', priceFactor: 8 },
+    { id: 'hidden', name: 'Remote hidden', priceFactor: 5 },
+    { id: 'new-model', name: 'New model', priceFactor: 8 },
   ]
   const discovery = t.mock.method(DefaultQoderTransport.prototype, 'discoverModels', async () => advertised)
   const chosen = { id: 'chosen', name: 'Chosen name', contextWindow: 100_000, maxTokens: 4_096, priceFactor: 1 }
+  const hidden = { id: 'hidden', name: 'Hidden name', enabled: false, priceFactor: 1 }
   const china = [{ id: 'china-model', name: 'China model', priceFactor: 7 }]
-  const { ctx, settings, ns, readRate, readRates } = await modelRuntime({ modelsByRegion: { global: [chosen], china } })
+  const { ctx, settings, ns, readRate, readRates } = await modelRuntime({ modelsByRegion: { global: [chosen, hidden], china } })
   const stored = () => (memorySettings(ctx).get(ns) as plugin.Config).modelsByRegion!
 
   assert.deepEqual((await ctx.llm.listModels(QODER_PROVIDER_ID)).map(model => [model.id, model.name]), [
     ['chosen', 'Chosen name'],
+    ['new-model', 'New model'],
   ])
   assert.deepEqual(await readRate(), { id: 'chosen', priceFactor: 2, originalPriceFactor: 3 })
   await drain()
-  assert.deepEqual(stored().global, normalizedCatalog([{ ...chosen, priceFactor: 2, originalPriceFactor: 3 }]))
+  assert.deepEqual(stored().global, normalizedCatalog([
+    { ...chosen, priceFactor: 2, originalPriceFactor: 3 },
+    { ...hidden, priceFactor: 5 },
+    { id: 'new-model', name: 'New model', priceFactor: 8 },
+  ]))
   assert.deepEqual(stored().china, normalizedCatalog(china))
   assert.equal((settings.writes[0] as plugin.Config).modelsByRegion?.global?.[0].priceFactor, 2)
   assert.equal(settings.writes.length, 1)
@@ -554,7 +561,7 @@ test('automatic discovery persists rates without changing selection and refreshe
   assert.equal(discovery.mock.callCount(), 1)
   assert.equal(settings.writes.length, 1)
   t.mock.timers.tick(1)
-  advertised = [{ ...advertised[0], priceFactor: 0 }]
+  advertised = [{ ...advertised[0], priceFactor: 0 }, advertised[1], advertised[2]]
   // The five-minute entry is stale but still accepted for the synchronous
   // model switch; the new discovery is revalidated in the background.
   assert.equal((await readRate())?.priceFactor, 2)
@@ -564,7 +571,7 @@ test('automatic discovery persists rates without changing selection and refreshe
   assert.equal(stored().global?.[0].priceFactor, 0)
 
   t.mock.timers.tick(300_000)
-  advertised = [{ id: 'chosen', name: 'Remote name', contextWindow: 200_000 }]
+  advertised = [{ id: 'chosen', name: 'Remote name', contextWindow: 200_000 }, advertised[1], advertised[2]]
   assert.equal((await readRate())?.priceFactor, 0)
   await ctx.llm.listModels(QODER_PROVIDER_ID)
   await drain()
@@ -609,7 +616,7 @@ test('settings RPC shares automatic catalog locks and persists missing models an
   assert.ok(!blocked.ok)
   assert.equal(blocked.error.code, 'CATALOG_REFRESHING')
   finish([other])
-  assert.deepEqual((await current).map(model => model.id), [])
+  assert.deepEqual((await current).map(model => model.id), [other.id])
   assert.deepEqual(await readStatus(), { region: 'global', refreshing: false })
   assert.deepEqual(await call('catalogStatus', { region: 'global' }), {
     ok: true, value: { region: 'global', refreshing: false },
@@ -618,15 +625,18 @@ test('settings RPC shares automatic catalog locks and persists missing models an
   assert.equal(saved()?.global?.[0].contextTier, 'large')
   assert.equal(saved()?.global?.[0].missingFromCatalog, true)
   assert.equal(saved()?.global?.[0].enabled, false)
+  assert.equal(saved()?.global?.[1].id, other.id)
   assert.deepEqual(saved()?.china, normalizedCatalog([other]))
 
   const toggle = (enabled: boolean) => call('editCatalog', { region: 'global', edit: { action: 'toggle', id: chosen.id, enabled } })
   assert.equal((await toggle(true)).ok, true)
-  assert.deepEqual((await ctx.llm.listModels(QODER_PROVIDER_ID)).map(model => model.id), [chosen.id])
+  assert.deepEqual((await ctx.llm.listModels(QODER_PROVIDER_ID)).map(model => model.id), [chosen.id, other.id])
   assert.equal((await toggle(false)).ok, true)
-  assert.deepEqual(await call('editCatalog', { region: 'global', edit: { action: 'delete', id: chosen.id } }), { ok: true, value: [] })
-  assert.deepEqual(saved()?.global, [])
-  assert.deepEqual((await ctx.llm.listModels(QODER_PROVIDER_ID)).map(model => model.id), [])
+  assert.deepEqual(await call('editCatalog', { region: 'global', edit: { action: 'delete', id: chosen.id } }), {
+    ok: true, value: normalizedCatalog([other]),
+  })
+  assert.deepEqual(saved()?.global, normalizedCatalog([other]))
+  assert.deepEqual((await ctx.llm.listModels(QODER_PROVIDER_ID)).map(model => model.id), [other.id])
 
   const next = call('refreshCatalog', { region: 'global' })
   await drain()
@@ -857,11 +867,15 @@ test('automatic discovery cannot overwrite a settings save already awaiting pers
   await drain()
 
   const stored = memorySettings(ctx).get(ns) as plugin.Config
-  assert.deepEqual(stored.modelsByRegion?.global, normalizedCatalog([{ ...chosen, priceFactor: 4 }]))
+  assert.deepEqual(stored.modelsByRegion?.global, normalizedCatalog([
+    { ...chosen, priceFactor: 4 },
+    { id: 'disabled', name: 'Disabled', priceFactor: 8 },
+  ]))
   assert.deepEqual(stored.modelsByRegion?.china, normalizedCatalog(china))
   assert.equal(stored.webSearchMode, 'disabled')
   assert.deepEqual((await ctx.llm.listModels(QODER_PROVIDER_ID)).map(model => [model.id, model.name]), [
     ['chosen', 'User renamed'],
+    ['disabled', 'Disabled'],
   ])
 })
 
@@ -1429,5 +1443,59 @@ test('disabling endpointDiscovery via settings update rebuilds cached browser au
     assert.equal((await call('beginLogin', { region: 'global' })).ok, true)
     await pollSeen
     assert.deepEqual(pollTargets.at(-1), { host: 'openapi.qoder.sh', regionHeader: null })
+  } finally { await ctx.fiber.dispose() }
+})
+
+test('first automatic discovery on an uninitialized region persists upstream models without fallback entries', async t => {
+  t.mock.method(DefaultQoderTransport.prototype, 'discoverModels', async () => [
+    { id: 'china-a', name: 'China A' },
+    { id: 'china-b', name: 'China B' },
+  ])
+  const { ctx, ns } = await modelRuntime({ region: 'china', modelsByRegion: {} })
+  try {
+    const listed = await ctx.llm.listModels(QODER_PROVIDER_ID)
+    assert.deepEqual(listed.map(model => model.id), ['china-a', 'china-b'])
+    await drain()
+    const saved = memorySettings(ctx).get(ns)?.modelsByRegion?.china
+    assert.deepEqual(saved?.map(model => model.id), ['china-a', 'china-b'])
+    assert.equal(saved?.some(model => model.id === 'cmodel'), false)
+    assert.equal(saved?.some(model => model.missingFromCatalog === true), false)
+  } finally { await ctx.fiber.dispose() }
+})
+
+test('toggling includeEnterpriseByok automatically syncs and later hides enterprise BYOK models', async t => {
+  t.mock.method(TestCredentials.prototype, 'resolve', async () => ({ value: 'pt-enterprise', source: 'memory' }))
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-enterprise' })
+    if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'enterprise-user' })
+    if (url.pathname.endsWith('/model/list')) {
+      return Response.json({
+        assistant: [{ key: 'cmodel', enable: true, display_name: 'Cantus' }],
+        byok_enterprise: [{ key: 'ent-model', enable: true, display_name: 'Enterprise Model', source: 'organization' }],
+      })
+    }
+    throw new Error(`Unexpected mocked route: ${url.href}`)
+  })
+  const { ctx, settings, ns } = await modelRuntime({
+    endpointDiscovery: false,
+    includeEnterpriseByok: false,
+    modelsByRegion: {},
+  })
+  try {
+    assert.deepEqual((await ctx.llm.listModels(QODER_PROVIDER_ID)).map(model => model.id), ['cmodel'])
+    await drain()
+
+    await settings.update(ns, { includeEnterpriseByok: true })
+    await drain()
+    assert.deepEqual((await ctx.llm.listModels(QODER_PROVIDER_ID)).map(model => model.id), ['cmodel', 'ent-model'])
+    assert.deepEqual(memorySettings(ctx).get(ns)?.modelsByRegion?.global?.map(model => model.id), ['cmodel', 'ent-model'])
+
+    await settings.update(ns, { includeEnterpriseByok: false })
+    await drain()
+    assert.deepEqual((await ctx.llm.listModels(QODER_PROVIDER_ID)).map(model => model.id), ['cmodel'])
+    const savedEnt = memorySettings(ctx).get(ns)?.modelsByRegion?.global?.find(model => model.id === 'ent-model')
+    assert.equal(savedEnt?.missingFromCatalog, true)
+    assert.equal(savedEnt?.enabled, false)
   } finally { await ctx.fiber.dispose() }
 })
