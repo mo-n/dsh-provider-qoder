@@ -23,6 +23,7 @@ interface CatalogRefresh {
   controller: AbortController
   manual: boolean
   persisting: boolean
+  deferred?: boolean
   keepAlive: boolean
   waiters: number
   committedWrite?: CatalogWrite
@@ -240,13 +241,20 @@ export class QoderCatalogLifecycle {
     const state = this.catalogs[region]
     if (state.editing) return Promise.reject(catalogEditing())
     if (state.running) {
-      if (!state.running.manual) {
+      const running = state.running
+      if (!running.manual) {
         if (!this.settings?.read(region)) {
           return Promise.reject(new QoderLlmError('The Qoder model catalog update was not saved.', 'CATALOG_SAVE_FAILED'))
         }
-        if (!state.running.persisting) state.running.manual = true
+        running.manual = true
       }
-      return this.joinRefresh(region, state.running, state.running.completion, signal)
+      const pending = running.completion.then(models => {
+        if (running.deferred) {
+          throw new QoderLlmError('The Qoder model catalog update was not saved.', 'CATALOG_SAVE_FAILED')
+        }
+        return models
+      })
+      return this.joinRefresh(region, running, pending, signal)
     }
     const running = this.startRefresh(region, true)
     return this.joinRefresh(region, running, running.completion, signal)
@@ -292,6 +300,7 @@ export class QoderCatalogLifecycle {
       }
       state.models = models.map(cloneCatalogModel)
       state.expiresAt = Date.now() + 5 * 60 * 1000
+      running.deferred = saved === undefined
       state.needsPersistence = saved === undefined
       try {
         void Promise.resolve(this.options.onDiscovered?.(transport, state.models)).catch(() => {})
@@ -332,7 +341,7 @@ export class QoderCatalogLifecycle {
         return reconciled.filter(model => saved.has(model.id) || !knownAtStart.has(model.id))
       }, {
         signal,
-        allowUnavailable: !running.manual,
+        allowUnavailable: () => !running.manual,
         onCommit: write => { running.committedWrite = write },
       })
     } catch (error) {
@@ -415,7 +424,7 @@ export class QoderCatalogLifecycle {
     reconcile: (models: readonly QoderCatalogModel[], initialized: boolean) => readonly QoderCatalogModel[],
     { signal, allowUnavailable, onCommit }: {
       signal?: AbortSignal
-      allowUnavailable?: boolean
+      allowUnavailable?: boolean | (() => boolean)
       onCommit?(write: CatalogWrite): void
     } = {},
   ): Promise<readonly QoderCatalogModel[] | undefined> {
@@ -425,7 +434,8 @@ export class QoderCatalogLifecycle {
       if (signal?.aborted || this.disposed) throw aborted()
       const snapshot = this.settings === settings ? settings?.read(region) : undefined
       if (!snapshot || !settings) {
-        if (allowUnavailable) return
+        const canDefer = typeof allowUnavailable === 'function' ? allowUnavailable() : allowUnavailable === true
+        if (canDefer) return
         throw new Error('Qoder catalog settings are unavailable.')
       }
       const initialized = snapshot.initialized !== false

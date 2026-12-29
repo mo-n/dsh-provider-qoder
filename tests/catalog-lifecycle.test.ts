@@ -573,23 +573,58 @@ test('uninitialized region initializes from upstream without persisting fallback
   assert.equal(stored.some(model => model.id === 'fallback'), false)
 })
 
+test('manual refresh joining during persistence rejects if settings become unavailable before retry', async () => {
+  const { catalog, setTransport, getSelected } = runtime()
+  setTransport(transport(async () => advertised(4)))
+  const writeStarted = deferred<void>()
+  const releaseWrite = deferred<void>()
+  let available = true
+  catalog.bindSettings({
+    read: () => (available ? { models: getSelected(), revision: 0 } : undefined),
+    write: async (_region, _models, expected) => {
+      writeStarted.resolve()
+      await releaseWrite.promise
+      throw new SettingsConflictError('provider-qoder' as SettingsNamespace, expected, expected + 1)
+    },
+  })
+
+  await catalog.discover()
+  await writeStarted.promise
+  const joinedManual = catalog.refreshCatalog('global')
+  available = false
+  releaseWrite.resolve()
+  await assert.rejects(joinedManual, { code: 'CATALOG_SAVE_FAILED' })
+  assert.equal(catalog.status('global').failure, 'save')
+})
+
 test('discovery-config host change clears cached models across regions and refreshes immediately', async () => {
   let includeEnterprise = false
   let calls = 0
-  const { catalog, setTransport } = runtime()
+  const { catalog, setTransport, setRegion } = runtime()
   setTransport(transport(async () => {
     calls++
     return includeEnterprise
-      ? [{ id: 'chosen', name: 'Chosen' }, { id: 'ent', name: 'Enterprise' }]
-      : [{ id: 'chosen', name: 'Chosen' }]
+      ? [{ id: 'chosen', name: 'Chosen', priceFactor: 9 }, { id: 'ent', name: 'Enterprise' }]
+      : [{ id: 'chosen', name: 'Chosen', priceFactor: 9 }]
   }))
+  setRegion('china')
   await catalog.refresh()
-  assert.equal(calls, 1)
+  assert.equal(catalog.models()[0].priceFactor, 9)
+
+  setRegion('global')
+  await catalog.refresh()
+  assert.equal(calls, 2)
   assert.deepEqual(catalog.models().map(model => model.id), ['chosen'])
 
   includeEnterprise = true
   catalog.hostChanged('discovery-config')
   await drain()
-  assert.equal(calls, 2)
+  assert.equal(calls, 3)
+  assert.deepEqual(catalog.models().map(model => model.id), ['chosen', 'ent'])
+
+  setRegion('china')
+  assert.equal(catalog.models()[0].priceFactor, undefined)
+  await catalog.refresh()
+  assert.equal(calls, 4)
   assert.deepEqual(catalog.models().map(model => model.id), ['chosen', 'ent'])
 })
