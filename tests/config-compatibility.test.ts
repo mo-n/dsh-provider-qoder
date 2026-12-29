@@ -30,6 +30,11 @@ for (const supportsVolatile of [false, true]) {
       const overriddenValue = typeof overridden.get === 'function' ? overridden.get() : overridden
       assert.equal(overriddenValue.webSearchMode, 'always')
       assert.equal(overriddenValue.imageSearchEnabled, false)
+      for (const removedTransport of ['legacy', 'http']) {
+        const legacyConfig = plugin.Config({ region: 'global', modelTransport: removedTransport })
+        const legacyValue = typeof legacyConfig.get === 'function' ? legacyConfig.get() : legacyConfig
+        assert.equal(legacyValue.region, 'global')
+      }
       console.log('loaded')
     `
     try {

@@ -1,4 +1,4 @@
-/** Encode a prepared Qoder model request for the legacy COSY model route. */
+/** Encode a prepared Qoder model request for the COSY model route. */
 
 import type { QoderHostRun } from '../../turn.ts'
 

@@ -1,5 +1,5 @@
 /**
- * Legacy COSY model-route envelope types. Shared model values live in model-types.ts.
+ * COSY model-route envelope types. Shared model values live in model-types.ts.
  *
  * @module dsh-provider-qoder/qoder/transport/wire/wire-types
  */

@@ -11,7 +11,6 @@ Web profile 配置文件：`~/.dsh/profiles/web/cordis.patch.yml`。使用其他
   name: dsh-provider-qoder
   config:
     showModelRates: true
-    modelTransport: legacy
     requestCompression: true
     requestCompressionMinChars: 4096
     requestCompressionLevel: 1
@@ -28,7 +27,6 @@ Web profile 配置文件：`~/.dsh/profiles/web/cordis.patch.yml`。使用其他
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `showModelRates` | `true` | 在会话模型下拉列表中显示计费倍率和促销标签。设为 `false` 可隐藏。需要 DSH `0.2.1-alpha.5` 或更高版本。 |
-| `modelTransport` | `legacy` | 模型传输渠道，支持 `legacy` 和 `http` |
 | `requestCompression` | `true` | 设置为 `false` 关闭 Zstd 请求体压缩 |
 | `requestCompressionMinChars` | `4096` | 触发压缩尝试的请求体字符数阈值 |
 | `requestCompressionLevel` | `1` | Zstd 压缩等级，`1` 到 `22` 的整数 |
@@ -41,25 +39,9 @@ Web profile 配置文件：`~/.dsh/profiles/web/cordis.patch.yml`。使用其他
 
 - 时间单位均为毫秒，要求正整数；排队上限最大为 `2147483647`。`0` 不表示无限等待。
 
-## 模型传输渠道
-
-`modelTransport` 支持 `legacy` 和 `http`：
-
-- `legacy`（默认）：通过 COSY 渠道发送模型请求。
-- `http`（试验功能）：通过`/v1/chat/completions`（openAI风格）接口发送模型请求。
-
-例如，选择 HTTP 渠道并关闭压缩时，在已有插件条目中设置：
-
-```yaml
-  config:
-    modelTransport: http
-    requestCompression: false
-```
-
 ## 请求体压缩
 
-`requestCompression` 为布尔值，默认 `true`，对两种模型渠道均有效。在 YAML 中设置为
-`false` 可关闭 Zstd 请求体压缩。渠道选择与压缩开关可以独立配置。
+`requestCompression` 为布尔值，默认 `true`。在 YAML 中设置为 `false` 可关闭 Zstd 请求体压缩。
 
 开启后，满足条件且字符数达到 `requestCompressionMinChars` 的请求体会尝试压缩，
 压缩等级由 `requestCompressionLevel` 指定。

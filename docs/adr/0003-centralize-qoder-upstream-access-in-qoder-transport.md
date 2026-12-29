@@ -6,7 +6,7 @@ Each transport instance binds one immutable Qoder service region with its own is
 
 ## Wire Protocols and Recovery
 
-- **Dual protocol support**: The transport encapsulates both the native COSY model protocol (`legacy`) and the model-server HTTP SSE protocol (`http`), with optional request compression and fallback, presenting a unified interface to the host.
+- **COSY model protocol**: The transport encapsulates Qoder's native COSY model protocol (`/algo/api/v2/service/pro/sse/agent_chat_generation`) with optional Zstd request compression and endpoint capability disabling, presenting a unified interface to the host. The `/model/v1/chat/completions` path is intended for third-party AI API compatibility in the Qoder client and is outside this Qoder-API-only plugin's scope.
 - **Pre-stream authentication recovery**. The transport may refresh subscriber credentials and resend the prepared model request once after an HTTP 401 or an HTTP 403 carrying business code `105`. An HTTP-successful response ends eligibility for authentication recovery, even if the SSE stream fails before producing output.
 - **Bounded queue recovery**: The transport handles upstream model queue admission and turn-scoped leases before stream output, mapping exhausted entitlement limits to quota failures while leaving general generation retries to DSH.
 - **Tool call commitment**: Streaming tool calls are staged until committed, preventing partial deltas from triggering premature host execution.

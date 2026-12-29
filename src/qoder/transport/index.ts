@@ -22,7 +22,6 @@ import type { WebSearchRequest, WebSearchResult } from '@deepseek-ai/dsh-web'
 export { defaultResponseHeaderTimeoutMs, defaultStreamIdleTimeoutMs }
 export { defaultRequestCompression, defaultRequestCompressionMinChars, defaultRequestCompressionLevel } from './request-compression.ts'
 export { readQoderUmidCache, type QoderMachineIdentity } from './umid-cache.ts'
-export type QoderModelTransport = 'http' | 'legacy'
 export type QoderRunInferenceEndpointPins = WeakMap<QoderHostRun, QoderDiscoveredEndpoint | null>
 
 export interface QoderTransport {
@@ -53,7 +52,6 @@ export interface QoderTransportOptions extends QoderMachineIdentityResolvers {
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
-  modelTransport?: QoderModelTransport
   /** Enable public endpoint topology discovery (Global & China). */
   endpointDiscovery?: boolean
   /** Legacy validation alias retained for compatibility. */

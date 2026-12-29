@@ -23,7 +23,6 @@ function testAdapter(options: TestAdapterOptions): QoderAdapter {
     resolveMachineId: () => 'offline-machine',
     ...transportOptions,
     region: options.region ?? 'global',
-    modelTransport: options.modelTransport ?? 'legacy',
   })
   return new QoderAdapter({
     resolveTransport: () => transport,

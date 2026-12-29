@@ -1,7 +1,8 @@
 import { deferred, mockTime, nextTurn } from './helpers/timing.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { Config } from '../src/dsh/config.ts'
 import { QoderTransportRuntime, transportConfig } from '../src/dsh/transport-runtime.ts'
 import { QoderLlmError } from '../src/qoder/errors.ts'
@@ -14,7 +15,7 @@ test('QoderTransport shares concurrent model discovery', async () => {
   const started = deferred()
   const release = deferred()
   let catalogCalls = 0
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global',
     resolvePat: () => Promise.resolve('pt-shared'),
     resolveMachineId: () => 'machine-test',
@@ -48,7 +49,7 @@ test('QoderTransport retries an idempotent model discovery once', async t => {
   const time = mockTime(t)
   t.mock.method(Math, 'random', () => 0)
   let catalogCalls = 0
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global',
     resolvePat: () => Promise.resolve('pt-retry'),
     resolveMachineId: () => 'machine-test',
@@ -79,7 +80,7 @@ test('QoderTransport aborts a shared discovery only after its last waiter leaves
   let upstreamAborted = false
   let notifyStarted: (() => void) | undefined
   const started = new Promise<void>(resolve => { notifyStarted = resolve })
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global',
     resolvePat: () => Promise.resolve('pt-shared'),
     resolveMachineId: () => 'machine-test',
@@ -122,7 +123,7 @@ test('QoderTransport separates response-header timeout from stream idle timeout'
   const time = mockTime(t)
   const started = deferred()
   let signal!: AbortSignal
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global',
     resolvePat: () => Promise.resolve('pt-timeout'),
     resolveMachineId: () => 'machine-test',
@@ -217,7 +218,7 @@ function imageRequest(): GenerateOptions {
 test('QoderTransport publishes images to the center service before streaming', async () => {
   let uploads = 0
   let chatBody = ''
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global',
     resolvePat: () => Promise.resolve('pt-image'),
     resolveMachineId: () => 'machine-test',
@@ -250,7 +251,7 @@ test('QoderTransport rejects images for a non-vision model before credentials, a
   let patCalls = 0
   let attachmentReads = 0
   let fetchCalls = 0
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global',
     resolvePat: () => {
       patCalls++
@@ -285,39 +286,36 @@ test('QoderTransport rejects incomplete tool calls and assistant images before c
     [{ type: 'image', attachment: imageRef }],
     [result, { type: 'image', attachment: imageRef }],
   ]
-  for (const modelTransport of ['legacy', 'http'] as const) {
-    for (const content of invalidContents) {
-      let patCalls = 0
-      let fetchCalls = 0
-      let reads = 0
-      const transport = createQoderTransport({
-        modelTransport,
-        region: 'global',
-        resolvePat: async () => { patCalls++; throw new Error('unexpected credential resolution') },
-        resolveMachineId: () => 'machine-test',
-        attachments: {
-          ...transportAttachments() as QoderImageAttachments,
-          readImageRequest: async () => { reads++; throw new Error('unexpected attachment read') },
-        },
-        fetch: async () => { fetchCalls++; throw new Error('unexpected network request') },
-      })
-      const request = {
-        provider: 'dsh-provider-qoder', model: 'cmodel',
-        messages: [{ role: 'assistant', content }],
-      } as unknown as GenerateOptions
-      await assert.rejects(async () => {
-        for await (const _chunk of transport.stream(request, visionModel)) continue
-      }, (error: unknown) => error instanceof QoderLlmError && error.code === 'UNSUPPORTED_CONTENT')
-      assert.equal(patCalls, 0)
-      assert.equal(fetchCalls, 0)
-      assert.equal(reads, 0)
-    }
+  for (const content of invalidContents) {
+    let patCalls = 0
+    let fetchCalls = 0
+    let reads = 0
+    const transport = createQoderTransport({
+      region: 'global',
+      resolvePat: async () => { patCalls++; throw new Error('unexpected credential resolution') },
+      resolveMachineId: () => 'machine-test',
+      attachments: {
+        ...transportAttachments() as QoderImageAttachments,
+        readImageRequest: async () => { reads++; throw new Error('unexpected attachment read') },
+      },
+      fetch: async () => { fetchCalls++; throw new Error('unexpected network request') },
+    })
+    const request = {
+      provider: 'dsh-provider-qoder', model: 'cmodel',
+      messages: [{ role: 'assistant', content }],
+    } as unknown as GenerateOptions
+    await assert.rejects(async () => {
+      for await (const _chunk of transport.stream(request, visionModel)) continue
+    }, (error: unknown) => error instanceof QoderLlmError && error.code === 'UNSUPPORTED_CONTENT')
+    assert.equal(patCalls, 0)
+    assert.equal(fetchCalls, 0)
+    assert.equal(reads, 0)
   }
 })
 
 test('QoderTransport still streams when center image publication fails', async () => {
   let chatCalls = 0
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global',
     resolvePat: () => Promise.resolve('pt-degrade'),
     resolveMachineId: () => 'machine-test',
@@ -344,7 +342,7 @@ test('QoderTransport signs chat with the job token refreshed during image public
   let exchanges = 0
   let uploads = 0
   let chatUser = ''
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global',
     resolvePat: async () => 'pt-refresh',
     resolveMachineId: () => 'machine-test',
@@ -390,23 +388,19 @@ async function collectStream(transport: ReturnType<typeof createQoderTransport>)
 for (const scenario of [
   {
     name: 'uses the selected endpoint with the advertised region',
-    enabled: true, region: 'global', modelTransport: 'legacy', host: 'route.qoder.sh', discoveryHost: 'center.qoder.sh', discoveryStatus: 200,
+    enabled: true, region: 'global', host: 'route.qoder.sh', discoveryHost: 'center.qoder.sh', discoveryStatus: 200,
   },
   {
     name: 'falls back to the static endpoint after failed discovery',
-    enabled: true, region: 'global', modelTransport: 'legacy', host: 'api3.qoder.sh', discoveryHost: 'center.qoder.sh', discoveryStatus: 503,
+    enabled: true, region: 'global', host: 'api3.qoder.sh', discoveryHost: 'center.qoder.sh', discoveryStatus: 503,
   },
   {
     name: 'keeps routing static when discovery is disabled',
-    enabled: undefined, region: 'global', modelTransport: 'legacy', host: 'api3.qoder.sh', discoveryHost: undefined, discoveryStatus: undefined,
+    enabled: undefined, region: 'global', host: 'api3.qoder.sh', discoveryHost: undefined, discoveryStatus: undefined,
   },
   {
     name: 'supports China endpoint discovery when enabled',
-    enabled: true, region: 'china', modelTransport: 'legacy', host: 'cn-route.qoder.com.cn', discoveryHost: 'gateway.qoder.com.cn', discoveryStatus: 200,
-  },
-  {
-    name: 'keeps the HTTP model protocol on its own endpoint',
-    enabled: true, region: 'global', modelTransport: 'http', host: 'api2-v2.qoder.sh', discoveryHost: 'center.qoder.sh', discoveryStatus: 200,
+    enabled: true, region: 'china', host: 'cn-route.qoder.com.cn', discoveryHost: 'gateway.qoder.com.cn', discoveryStatus: 200,
   },
 ] as const) {
   test(`QoderTransport ${scenario.name}`, async () => {
@@ -416,7 +410,6 @@ for (const scenario of [
     const discoveredHost = scenario.region === 'china' ? 'cn-route.qoder.com.cn' : 'route.qoder.sh'
     const transport = createQoderTransport({
       region: scenario.region,
-      modelTransport: scenario.modelTransport,
       endpointDiscovery: scenario.enabled,
       logger: {
         debug: (message, details) => { debugLogs.push([message, details as Record<string, unknown> | undefined]) },
@@ -445,14 +438,11 @@ for (const scenario of [
         }
         chats++
         assert.equal(url.hostname, scenario.host)
-        assert.equal(url.pathname, scenario.modelTransport === 'http'
-          ? '/model/v1/chat/completions' : '/algo/api/v2/service/pro/sse/agent_chat_generation')
+        assert.equal(url.pathname, '/algo/api/v2/service/pro/sse/agent_chat_generation')
         const discovered = scenario.host === discoveredHost
         assert.equal(headers.get('X-Qoder-Region'), discovered ? 'ap-southeast-1' : null)
-        if (scenario.modelTransport === 'legacy') {
-          assert.equal(init?.redirect, scenario.discoveryStatus === undefined ? undefined : 'error')
-        }
-        if (scenario.discoveryStatus !== undefined && scenario.modelTransport === 'legacy') {
+        assert.equal(init?.redirect, scenario.discoveryStatus === undefined ? undefined : 'error')
+        if (scenario.discoveryStatus !== undefined) {
           assert.match(headers.get('authorization') ?? '', /^Bearer COSY\./)
         }
         return new Response('data: [DONE]\n\n')
@@ -467,11 +457,9 @@ for (const scenario of [
       .filter(message => message.startsWith('[Qoder Endpoint Discovery]'))
     if (scenario.discoveryStatus === 200) {
       assert.ok(discoveryMessages.includes('[Qoder Endpoint Discovery] Selected inference endpoint'))
-      if (scenario.modelTransport === 'legacy') {
-        const context = debugLogs.find(([message]) => message === '[Qoder Stream] Request context')?.[1]
-        assert.equal(context?.inferenceOrigin, `https://${discoveredHost}`)
-        assert.equal(context?.inferenceRegionHeader, 'ap-southeast-1')
-      }
+      const context = debugLogs.find(([message]) => message === '[Qoder Stream] Request context')?.[1]
+      assert.equal(context?.inferenceOrigin, `https://${discoveredHost}`)
+      assert.equal(context?.inferenceRegionHeader, 'ap-southeast-1')
     } else if (scenario.discoveryStatus === 503) {
       assert.ok(discoveryMessages.includes('[Qoder Endpoint Discovery] Public endpoints request failed'))
       const context = debugLogs.find(([message]) => message === '[Qoder Stream] Request context')?.[1]
@@ -866,7 +854,7 @@ for (const status of [401, 403]) {
     let cancellations = 0
     const bodies: string[] = []
     const authorizations: string[] = []
-    const transport = createQoderTransport({ modelTransport: 'legacy',
+    const transport = createQoderTransport({
       region: 'global', resolvePat: async () => 'pt-offline', resolveMachineId: () => 'offline-machine',
       fetch: (async (input, init) => {
         const url = String(input)
@@ -899,7 +887,7 @@ for (const [status, body, attempts] of [
   test(`model rejection ${status}/${body} has bounded authentication recovery`, async () => {
     let exchanges = 0
     let chats = 0
-    const transport = createQoderTransport({ modelTransport: 'legacy',
+    const transport = createQoderTransport({
       region: 'global', resolvePat: async () => 'pt-offline', resolveMachineId: () => 'offline-machine',
       fetch: (async input => {
         const url = String(input)
@@ -918,7 +906,7 @@ for (const [status, body, attempts] of [
 test('model HTTP success with later SSE authentication error is never replayed', async () => {
   let chats = 0
   let exchanges = 0
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global', resolvePat: async () => 'pt-offline', resolveMachineId: () => 'offline-machine',
     fetch: (async input => {
       const url = String(input)
@@ -936,7 +924,7 @@ test('model HTTP success with later SSE authentication error is never replayed',
 test('subscriber changes during authentication recovery do not resend the old request', async () => {
   let exchanges = 0
   let chats = 0
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global', resolvePat: async () => 'pt-offline', resolveMachineId: () => 'offline-machine',
     fetch: (async input => {
       const url = String(input)
@@ -954,7 +942,7 @@ test('caller cancellation during credential refresh prevents a model replay', as
   const controller = new AbortController()
   let exchanges = 0
   let chats = 0
-  const transport = createQoderTransport({ modelTransport: 'legacy',
+  const transport = createQoderTransport({
     region: 'global', resolvePat: async () => 'pt-offline', resolveMachineId: () => 'offline-machine',
     fetch: (async input => {
       const url = String(input)
@@ -979,7 +967,7 @@ for (const bodyFailure of ['oversized', 'interrupted'] as const) {
     test(`HTTP ${status} retains recovery and error metadata with ${bodyFailure} diagnostics`, async () => {
       let exchanges = 0
       const bodies: string[] = []
-      const transport = createQoderTransport({ modelTransport: 'legacy',
+      const transport = createQoderTransport({
         region: 'global', resolvePat: async () => 'pt-offline', resolveMachineId: () => 'offline-machine',
         fetch: (async (input, init) => {
           const url = String(input)
@@ -1007,52 +995,50 @@ for (const bodyFailure of ['oversized', 'interrupted'] as const) {
   }
 }
 
-for (const modelTransport of ['legacy', 'http'] as const) {
-  test(`${modelTransport} returns a stalled HTTP 403 after the diagnostics deadline without refreshing`, async t => {
-    const time = mockTime(t)
-    let exchanges = 0
-    let chats = 0
-    let cancellations = 0
-    const transport = createQoderTransport({ modelTransport,
-      region: 'global', resolvePat: async () => 'pt-offline', resolveMachineId: () => 'offline-machine',
-      fetch: (async input => {
-        const url = String(input)
-        if (url.includes('/exchange')) return new Response(JSON.stringify({ token: `jt-${++exchanges}` }))
-        if (url.includes('/userinfo')) return new Response(JSON.stringify({ id: 'offline-user' }))
-        chats++
-        return new Response(new ReadableStream({
-          cancel() {
-            cancellations++
-            return new Promise<void>(() => {})
-          },
-        }), { status: 403, headers: { 'x-request-id': 'forbidden-id' } })
-      }) as typeof fetch,
-    })
-    const rejected = assert.rejects(() => collectStream(transport), (error: unknown) => {
-      assert.ok(error instanceof QoderLlmError)
-      assert.equal(error.code, 'AUTH')
-      assert.equal(error.httpStatus, 403)
-      assert.equal(error.failure.requestId, 'forbidden-id')
-      return true
-    })
-    await nextTurn()
-    time.tick(999)
-    assert.equal(chats, 1)
-    assert.equal(cancellations, 0)
-    time.tick(1)
-    await rejected
-    assert.equal(chats, 1)
-    assert.equal(exchanges, 1)
-    assert.equal(cancellations, 1)
+test('returns a stalled HTTP 403 after the diagnostics deadline without refreshing', async t => {
+  const time = mockTime(t)
+  let exchanges = 0
+  let chats = 0
+  let cancellations = 0
+  const transport = createQoderTransport({
+    region: 'global', resolvePat: async () => 'pt-offline', resolveMachineId: () => 'offline-machine',
+    fetch: (async input => {
+      const url = String(input)
+      if (url.includes('/exchange')) return new Response(JSON.stringify({ token: `jt-${++exchanges}` }))
+      if (url.includes('/userinfo')) return new Response(JSON.stringify({ id: 'offline-user' }))
+      chats++
+      return new Response(new ReadableStream({
+        cancel() {
+          cancellations++
+          return new Promise<void>(() => {})
+        },
+      }), { status: 403, headers: { 'x-request-id': 'forbidden-id' } })
+    }) as typeof fetch,
   })
-}
+  const rejected = assert.rejects(() => collectStream(transport), (error: unknown) => {
+    assert.ok(error instanceof QoderLlmError)
+    assert.equal(error.code, 'AUTH')
+    assert.equal(error.httpStatus, 403)
+    assert.equal(error.failure.requestId, 'forbidden-id')
+    return true
+  })
+  await nextTurn()
+  time.tick(999)
+  assert.equal(chats, 1)
+  assert.equal(cancellations, 0)
+  time.tick(1)
+  await rejected
+  assert.equal(chats, 1)
+  assert.equal(exchanges, 1)
+  assert.equal(cancellations, 1)
+})
 
 test('caller cancellation while reading HTTP 403 prevents recovery', async () => {
   const caller = new AbortController()
   let exchanges = 0
   let cancellations = 0
   const transport = createQoderTransport({
-    modelTransport: 'legacy', region: 'global', resolvePat: async () => 'pt-offline',
+    region: 'global', resolvePat: async () => 'pt-offline',
     resolveMachineId: () => 'offline-machine',
     fetch: async input => {
       const url = String(input)
@@ -1079,7 +1065,7 @@ for (const source of ['http', 'sse'] as const) {
       const body = JSON.stringify({ code: '403', message: JSON.stringify({
         code: businessCode, message: JSON.stringify({ retryAfterSeconds: 30 }),
       }) })
-      const transport = createQoderTransport({ modelTransport: 'legacy',
+      const transport = createQoderTransport({
         region: 'global', resolvePat: async () => 'pt-offline', resolveMachineId: () => 'offline-machine',
         fetch: (async input => {
           const url = String(input)
@@ -1199,4 +1185,126 @@ test('transportConfig and QoderTransportRuntime forward includeEnterpriseByok in
   assert.equal(runtime.update(Config({ endpointDiscovery: false, includeEnterpriseByok: true })), true)
   assert.deepEqual((await runtime.transport.discoverModels()).map(model => model.id), ['cmodel', 'ent-model'])
   assert.ok(catalogCalls >= 2)
+})
+
+const refusalCases = [
+  { label: 'first-frame content filter', frames: [{ finish_reason: 'content_filter' }], text: '' },
+  { label: 'sensitive finish after text', frames: [{ delta: { content: 'Prefix' } }, { finish_reason: 'sensitive' }], text: 'Prefix' },
+  {
+    label: 'refusal after complete tool arguments',
+    frames: [
+      { delta: { content: 'Prefix', tool_calls: [{ id: 'call-1', function: { name: 'read', arguments: '{}' } }] } },
+      { finish_reason: 'refusal' },
+    ],
+    text: 'Prefix',
+  },
+  { label: 'refusal delta', frames: [{ delta: { refusal: 'Upstream refusal text' } }], text: '' },
+]
+for (const scenario of refusalCases) {
+  test(`COSY transport ends normally on ${scenario.label}`, { timeout: 2_000 }, async () => {
+    const sessionId = SessionId('refused-session')
+    const notices: string[] = []
+    let cancelled = false
+    const transport = createQoderTransport({
+      region: 'global',
+      resolvePat: async () => 'pt-offline',
+      resolveMachineId: () => 'offline-machine',
+      onModelRefusal: id => notices.push(id),
+      fetch: async input => {
+        const url = String(input)
+        if (url.includes('/exchange')) return Response.json({ token: 'jt-offline' })
+        if (url.includes('/userinfo')) return Response.json({ id: 'offline-user' })
+        const body = scenario.frames.map(choice => {
+          const payload = { statusCodeValue: 200, body: JSON.stringify({ choices: [choice] }) }
+          return `data: ${JSON.stringify(payload)}\n\n`
+        }).join('')
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(new TextEncoder().encode(body)) },
+          cancel() { cancelled = true; return new Promise<void>(() => {}) },
+        }))
+      },
+    })
+    const assembled = new BlockAssembler()
+    for await (const chunk of transport.stream({ ...textRequest(), sessionId })) assembled.push(chunk)
+    assert.deepEqual(assembled.finish, { kind: 'stop' })
+    assert.deepEqual(assembled.blocks(), scenario.text ? [{ type: 'text', text: scenario.text }] : [])
+    assert.deepEqual(notices, [sessionId])
+    assert.equal(cancelled, true)
+  })
+}
+
+test('default transport uses COSY with Zstd compression for large requests', async () => {
+  let modelCalls = 0
+  const transport = createQoderTransport({
+    region: 'global',
+    resolvePat: async () => 'pt-model',
+    resolveMachineId: () => 'offline-machine',
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/jobToken/exchange')) return new Response(JSON.stringify({ token: 'jt-model', expires_in: 3600 }))
+      if (url.includes('/userinfo')) return new Response(JSON.stringify({ id: 'user-model' }))
+      assert.match(url, /algo\/api\/v2\/service\/pro\/sse\/agent_chat_generation/u)
+      modelCalls++
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get('content-encoding'), 'zstd')
+      assert.ok(headers.get('cosy-key'))
+      assert.ok(init?.body instanceof Uint8Array)
+      const body = JSON.stringify({ choices: [{ delta: { content: 'cosy response' }, finish_reason: 'stop' }] })
+      return new Response(`data: ${JSON.stringify({ statusCodeValue: 200, body })}\n\ndata: [DONE]\n\n`)
+    }) as typeof fetch,
+  })
+  let text = ''
+  const largeRequest: GenerateOptions = {
+    ...textRequest(),
+    messages: [createUserMessage({ content: [{ type: 'text', text: 'history '.repeat(2000) }], source: { kind: 'user' } })],
+  }
+  for await (const chunk of transport.stream(largeRequest)) if (chunk.type === 'text-delta') text += chunk.text
+  assert.equal(text, 'cosy response')
+  assert.equal(modelCalls, 1)
+})
+
+test('COSY SSE parsing completes or fails promptly when the upstream connection stays open', { timeout: 2_000 }, async () => {
+  for (const scenario of [
+    {
+      label: 'normal completion',
+      choice: { delta: { content: 'done' }, finish_reason: 'stop' },
+      expectError: false,
+    },
+    {
+      label: 'malformed tool call',
+      choice: { delta: { tool_calls: [{ index: 0, id: 'call-1', function: { name: 'lookup', arguments: '{' } }] }, finish_reason: 'tool_calls' },
+      expectError: true,
+    },
+  ] as const) {
+    let cancelled = false
+    const transport = createQoderTransport({
+      region: 'global',
+      resolvePat: async () => 'pt-model',
+      resolveMachineId: () => 'offline-machine',
+      fetch: async input => {
+        const url = String(input)
+        if (url.includes('/jobToken/exchange')) return Response.json({ token: 'jt-model', expires_in: 3600 })
+        if (url.includes('/userinfo')) return Response.json({ id: 'user-model' })
+        const frame = { statusCodeValue: 200, body: JSON.stringify({ choices: [scenario.choice] }) }
+        const body = `data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(new TextEncoder().encode(body)) },
+          cancel() { cancelled = true },
+        }))
+      },
+    })
+    const run = async () => {
+      const assembled = new BlockAssembler()
+      for await (const chunk of transport.stream(textRequest())) assembled.push(chunk)
+      return assembled
+    }
+    if (scenario.expectError) {
+      await assert.rejects(run, (error: unknown) => error instanceof QoderLlmError && error.code === 'MALFORMED_RESPONSE')
+    } else {
+      const assembled = await run()
+      assert.deepEqual(assembled.finish, { kind: 'stop' })
+      assert.deepEqual(assembled.blocks(), [{ type: 'text', text: 'done' }])
+    }
+    assert.equal(cancelled, true, scenario.label)
+  }
 })

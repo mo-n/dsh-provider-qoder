@@ -1,4 +1,4 @@
-/** Shared model request preparation, before selecting a wire protocol. */
+/** Model request preparation before COSY envelope serialization. */
 
 import type { QoderHostRun } from '../../turn.ts'
 
@@ -33,7 +33,7 @@ export interface PreparedQoderRequest {
   markStepCompleted: () => void
 }
 
-/** One tracker preserves agent-run identity across both model protocols. */
+/** One tracker preserves agent-run identity across Qoder model turns. */
 export const qoderTurnTracker = new QoderTurnTracker()
 
 const deriveSessionId = createSessionIdDeriver()

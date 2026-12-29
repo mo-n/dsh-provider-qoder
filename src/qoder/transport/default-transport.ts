@@ -26,12 +26,11 @@ import type { QoderVideoDownloadResult, QoderVideoSubmitRequest, QoderVideoSubmi
 import { QoderSearchClient } from './search.ts'
 import type { WebSearchRequest, WebSearchResult } from '@deepseek-ai/dsh-web'
 import type { QoderAccountInfo } from '../account.ts'
-import type { QoderModelTransport, QoderRunInferenceEndpointPins, QoderTransport, QoderTransportOptions } from './index.ts'
+import type { QoderRunInferenceEndpointPins, QoderTransport, QoderTransportOptions } from './index.ts'
 import { streamQoderChat } from './chat.ts'
 import { QoderBrowserAuthorization } from './browser-authorization.ts'
 import type { QoderCredentialLease } from '../authorization.ts'
 import type { CosyCredentials } from './wire/cosy.ts'
-import { streamModelServerChat } from './model-server.ts'
 import { defaultRequestCompression, defaultRequestCompressionMinChars, defaultRequestCompressionLevel } from './request-compression.ts'
 import { retainQoderBusiness } from './business-finish.ts'
 import { getMachineId, qoderMachineIdPaths } from './machine-id.ts'
@@ -53,7 +52,6 @@ export class DefaultQoderTransport implements QoderTransport {
   private readonly requestCompression: boolean
   private readonly requestCompressionMinChars: number
   private readonly requestCompressionLevel: number
-  private readonly modelTransport: QoderModelTransport
   private readonly endpointDiscovery?: QoderInferenceEndpointDiscovery
   private readonly runInferenceEndpoints: QoderRunInferenceEndpointPins
   private readonly resolvePat: () => Promise<string>
@@ -86,7 +84,6 @@ export class DefaultQoderTransport implements QoderTransport {
     this.requestCompression = options.requestCompression ?? defaultRequestCompression
     this.requestCompressionMinChars = options.requestCompressionMinChars ?? defaultRequestCompressionMinChars
     this.requestCompressionLevel = options.requestCompressionLevel ?? defaultRequestCompressionLevel
-    this.modelTransport = options.modelTransport ?? 'legacy'
     this.resolvePat = options.resolvePat
     this.resolveCredential = options.resolveCredential
     this.resolveMachineId = options.resolveMachineId ?? (() => getMachineId(qoderMachineIdPaths(this.region)))
@@ -392,8 +389,7 @@ export class DefaultQoderTransport implements QoderTransport {
         }
       : undefined
     const inferenceRoute = this.resolveInferenceRoute(queueOwner?.run)
-    const stream = this.modelTransport === 'legacy' ? streamQoderChat : streamModelServerChat
-    yield* stream(options, model, chatCredentials, messages, {
+    yield* streamQoderChat(options, model, chatCredentials, messages, {
       fetch: this.fetchImpl,
       logger: this.logger,
       region: this.region,

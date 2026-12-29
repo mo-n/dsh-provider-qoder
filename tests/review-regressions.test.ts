@@ -7,7 +7,6 @@ import { QoderModelCatalogEditor } from '../src/client/model-catalog-editor.ts'
 import { QoderCatalogLifecycle } from '../src/dsh/catalog-lifecycle.ts'
 import { QoderAdapter } from '../src/dsh/adapter.ts'
 import { QoderTransportRuntime } from '../src/dsh/transport-runtime.ts'
-import { parseModelServerSse } from '../src/qoder/transport/wire/model-server-sse.ts'
 import { parseQoderSse } from '../src/qoder/transport/wire/sse.ts'
 import { validateAndTranslateMessages } from '../src/qoder/transport/wire/translate.ts'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
@@ -75,27 +74,24 @@ test('credential preview cannot overwrite, persist, or supersede active discover
   catalog.dispose()
 })
 
-for (const legacy of [false, true]) {
-  test(`SSE event limits do not depend on network chunk boundaries (${legacy})`, async () => {
-    const payload = { choices: [{ delta: { content: 'hello' } }] }
-    const frame = 'data: ' + JSON.stringify(legacy ? { body: JSON.stringify(payload) } : payload) + '\n\n'
-    const frames = [...Array<string>(10).fill(frame), 'data: [DONE]\n\n']
-    const parse = legacy ? parseQoderSse : parseModelServerSse
-    const collect = async (parts: string[]) => {
-      const stream = new ReadableStream<Uint8Array>({ start(controller) {
-        for (const part of parts) controller.enqueue(new TextEncoder().encode(part))
-        controller.close()
-      } })
-      const chunks = []
-      for await (const chunk of parse(stream, { maxBufferChars: 150 })) chunks.push(chunk)
-      return chunks
-    }
-    assert.deepEqual(await collect([frames.join('')]), await collect(frames))
-    assert.deepEqual(await collect([...frames.join('')]), await collect(frames))
-    await assert.rejects(collect(['data: ' + 'x'.repeat(151)]),
-      (error: unknown) => error instanceof QoderLlmError && error.code === 'MALFORMED_RESPONSE')
-  })
-}
+test('SSE event limits do not depend on network chunk boundaries', async () => {
+  const payload = { choices: [{ delta: { content: 'hello' } }] }
+  const frame = 'data: ' + JSON.stringify({ body: JSON.stringify(payload) }) + '\n\n'
+  const frames = [...Array<string>(10).fill(frame), 'data: [DONE]\n\n']
+  const collect = async (parts: string[]) => {
+    const stream = new ReadableStream<Uint8Array>({ start(controller) {
+      for (const part of parts) controller.enqueue(new TextEncoder().encode(part))
+      controller.close()
+    } })
+    const chunks = []
+    for await (const chunk of parseQoderSse(stream, { maxBufferChars: 150 })) chunks.push(chunk)
+    return chunks
+  }
+  assert.deepEqual(await collect([frames.join('')]), await collect(frames))
+  assert.deepEqual(await collect([...frames.join('')]), await collect(frames))
+  await assert.rejects(collect(['data: ' + 'x'.repeat(151)]),
+    (error: unknown) => error instanceof QoderLlmError && error.code === 'MALFORMED_RESPONSE')
+})
 
 test('invalid later message is rejected before any credential or attachment I/O', async () => {
   let calls = 0
@@ -110,32 +106,30 @@ test('invalid later message is rejected before any credential or attachment I/O'
 })
 
 test('SSE payload limits accept exact-size frames at every split and reject oversized payloads', async () => {
-  for (const legacy of [false, true]) {
-    const payload = { choices: [{ delta: { content: 'ok' } }] }
-    const json = JSON.stringify(legacy ? { body: JSON.stringify(payload) } : payload)
-    for (const lines of [[json], ['{', json.slice(1)]]) {
-      const limit = lines.reduce((size, line) => size + line.length + 1, 0)
-      for (const newline of ['\n', '\r\n']) {
-        for (const prefix of ['data:', 'data: ']) {
-          const wire = lines.map(line => prefix + line + newline).join('') + newline + 'data: [DONE]' + newline + newline
-          const collect = async (parts: string[], maxBufferChars = limit) => {
-            const stream = new ReadableStream<Uint8Array>({ start(controller) {
-              for (const part of parts) controller.enqueue(new TextEncoder().encode(part))
-              controller.close()
-            } })
-            const chunks = []
-            for await (const chunk of (legacy ? parseQoderSse : parseModelServerSse)(stream, { maxBufferChars })) chunks.push(chunk)
-            return chunks
-          }
-          const expected = await collect([wire])
-          assert.equal(expected.some(chunk => chunk.type === 'text-delta' && chunk.text === 'ok'), true)
-          for (let split = 1; split < wire.length; split++) {
-            assert.deepEqual(await collect([wire.slice(0, split), wire.slice(split)]), expected)
-          }
-          assert.deepEqual(await collect([...wire]), expected)
-          for (const parts of [[wire], [...wire], [wire.slice(0, wire.indexOf(newline + newline))]]) {
-            await assert.rejects(collect(parts, limit - 1), { code: 'MALFORMED_RESPONSE' })
-          }
+  const payload = { choices: [{ delta: { content: 'ok' } }] }
+  const json = JSON.stringify({ body: JSON.stringify(payload) })
+  for (const lines of [[json], ['{', json.slice(1)]]) {
+    const limit = lines.reduce((size, line) => size + line.length + 1, 0)
+    for (const newline of ['\n', '\r\n']) {
+      for (const prefix of ['data:', 'data: ']) {
+        const wire = lines.map(line => prefix + line + newline).join('') + newline + 'data: [DONE]' + newline + newline
+        const collect = async (parts: string[], maxBufferChars = limit) => {
+          const stream = new ReadableStream<Uint8Array>({ start(controller) {
+            for (const part of parts) controller.enqueue(new TextEncoder().encode(part))
+            controller.close()
+          } })
+          const chunks = []
+          for await (const chunk of parseQoderSse(stream, { maxBufferChars })) chunks.push(chunk)
+          return chunks
+        }
+        const expected = await collect([wire])
+        assert.equal(expected.some(chunk => chunk.type === 'text-delta' && chunk.text === 'ok'), true)
+        for (let split = 1; split < wire.length; split++) {
+          assert.deepEqual(await collect([wire.slice(0, split), wire.slice(split)]), expected)
+        }
+        assert.deepEqual(await collect([...wire]), expected)
+        for (const parts of [[wire], [...wire], [wire.slice(0, wire.indexOf(newline + newline))]]) {
+          await assert.rejects(collect(parts, limit - 1), { code: 'MALFORMED_RESPONSE' })
         }
       }
     }
@@ -202,7 +196,7 @@ test('every transport configuration field replaces the instance, and failed crea
   const changes = [
     { region: 'china' as const }, { streamIdleTimeoutMs: 1234 }, { responseHeaderTimeoutMs: 1234 },
     { modelQueueMaxWaitMs: 1234 }, { preserveThinking: false }, { replaceSystemPrompt: false }, { requestCompression: false },
-    { modelTransport: 'http' as const }, { requestCompressionMinChars: 100 }, { requestCompressionLevel: 3 },
+    { requestCompressionMinChars: 100 }, { requestCompressionLevel: 3 },
   ]
   for (const change of changes) {
     const runtime = new QoderTransportRuntime({}, () => ({}) as QoderTransport)
