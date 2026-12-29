@@ -29,13 +29,14 @@ test('manual discovery enables new models and retains disabled missing models', 
     { id: 'new', name: 'New model' },
   ]
 
-  const reconciled = reconcileQoderCatalog(current, discovered, true)
+  const reconciled = reconcileQoderCatalog(current, discovered)
 
   assert.deepEqual(reconciled, [
     { ...discovered[0], name: 'Old retained name' },
     { ...current[1], missingFromCatalog: true, enabled: false },
     discovered[1],
   ])
+  assert.deepEqual(reconcileQoderCatalog(current, discovered, true), reconciled)
   assert.deepEqual(reconcileQoderCatalog(current, discovered, false), reconciled.slice(0, 2))
 })
 

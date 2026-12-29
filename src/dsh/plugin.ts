@@ -155,6 +155,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
     resolveTransport: () => runtime.transport,
     region: () => runtime.config.region,
     configuredModels: region => modelsFor(current(), region),
+    hasConfiguredModels: region => current().modelsByRegion?.[region] !== undefined,
     onDiscovered: () => registration.replace([providerQoder]),
     onPersistenceError: error => logger?.error?.('[Qoder Settings] Failed to synchronize model catalog', redactLogValue(error)),
   })
@@ -192,6 +193,7 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
   let publishedModelsKey: string | undefined
   const refreshAdapter = (reason: 'settings-binding' | 'settings-changed'): void => {
     const next = resolveConfig()
+    const previousIncludeEnterpriseByok = runtime.config.includeEnterpriseByok
     const transportChanged = runtime.update(next)
     if (transportChanged) {
       const discovery = next.endpointDiscovery ?? true
@@ -200,9 +202,11 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
       }
       authorization.activateRegion(runtime.config.region)
     }
+    const discoveryConfigChanged = reason === 'settings-changed' && transportChanged
+      && next.includeEnterpriseByok !== previousIncludeEnterpriseByok
     const nextModelsKey = JSON.stringify([next.region, next.models])
     const catalogChanged = reason === 'settings-binding' || transportChanged || nextModelsKey !== publishedModelsKey
-    catalog.hostChanged(reason, () => {
+    catalog.hostChanged(discoveryConfigChanged ? 'discovery-config' : reason, () => {
       if (catalogChanged) {
         publishedModelsKey = nextModelsKey
         adapter.replaceModels(next.models)
@@ -231,7 +235,9 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
         if (!settingsCtx.settings.writable) return undefined
         const snapshot = settingsCtx.settings.describe().find(section => section.ns === namespace)
         return snapshot === undefined ? undefined : {
-          models: modelsFor(snapshot.value as QoderConfig, region), revision: snapshot.revision,
+          models: modelsFor(snapshot.value as QoderConfig, region),
+          revision: snapshot.revision,
+          initialized: (snapshot.value as QoderConfig).modelsByRegion?.[region] !== undefined,
         }
       },
       write: (region, models, revision) => settingsCtx.settings.update(namespace, {

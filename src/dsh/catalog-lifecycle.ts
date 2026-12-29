@@ -10,7 +10,7 @@ import { QoderCatalogTierUnavailableError, QoderRequestError } from './request-e
 import type { QoderCatalogEdit, QoderCatalogStatus } from './rpc-channel.ts'
 
 export interface QoderCatalogSettings {
-  read(region: QoderRegion): { models: readonly QoderCatalogModel[]; revision: number } | undefined
+  read(region: QoderRegion): { models: readonly QoderCatalogModel[]; revision: number; initialized?: boolean } | undefined
   write(region: QoderRegion, models: readonly QoderCatalogModel[], revision: number): Promise<void>
 }
 
@@ -23,6 +23,7 @@ interface CatalogRefresh {
   controller: AbortController
   manual: boolean
   persisting: boolean
+  deferred?: boolean
   keepAlive: boolean
   waiters: number
   committedWrite?: CatalogWrite
@@ -43,12 +44,13 @@ export interface QoderCatalogLifecycleOptions {
   resolveTransport(): QoderTransport
   region(): QoderRegion
   configuredModels(region: QoderRegion): readonly QoderCatalogModel[]
+  hasConfiguredModels?(region: QoderRegion): boolean
   onDiscovered?(transport: QoderTransport, models: readonly QoderCatalogModel[]): unknown
   onPersistenceError?(error: unknown): void
   persistenceConflictBackoffMs?: readonly number[]
 }
 
-type QoderCatalogHostChange = 'browser-authorization' | 'managed-pat' | 'settings-binding' | 'settings-changed'
+type QoderCatalogHostChange = 'browser-authorization' | 'managed-pat' | 'discovery-config' | 'settings-binding' | 'settings-changed'
 
 const defaultPersistenceConflictBackoffMs = [50, 100, 200] as const
 const contextFields = ['contextTier', 'contextWindow', 'contextOptions', 'maxContextWindow'] as const
@@ -136,10 +138,10 @@ export class QoderCatalogLifecycle {
 
   /** Apply a host change after the active transport has been updated. */
   hostChanged(reason: QoderCatalogHostChange, publishHostState?: () => void): void {
-    if (reason === 'browser-authorization' || reason === 'managed-pat') this.clearDiscovered()
+    if (reason === 'browser-authorization' || reason === 'managed-pat' || reason === 'discovery-config') this.clearDiscovered()
     this.observeTransport()
     publishHostState?.()
-    if (reason === 'browser-authorization') void this.refresh()
+    if (reason === 'browser-authorization' || reason === 'discovery-config') void this.refresh()
     if (reason === 'settings-changed') this.retryPersistence()
   }
 
@@ -164,6 +166,11 @@ export class QoderCatalogLifecycle {
     const models = running?.controller.signal.aborted && running.committedWrite
       ? revertCatalogWrite(configured, running.committedWrite)
       : configured
+    if (state.needsPersistence && state.models.length > 0) {
+      return this.options.hasConfiguredModels?.(region) === false
+        ? state.models.map(cloneCatalogModel)
+        : reconcileQoderCatalog(models, state.models, true)
+    }
     return mergeQoderDiscoveryMetadata(models, state.models)
   }
 
@@ -232,11 +239,24 @@ export class QoderCatalogLifecycle {
     if (this.disposed || signal?.aborted) return Promise.reject(aborted())
     if (region !== this.activeRegion) return Promise.reject(new QoderRequestError('The active Qoder service region is required.'))
     const state = this.catalogs[region]
-    if (state.running && !state.running.manual) {
-      return Promise.reject(new QoderLlmError('The Qoder model catalog is being updated.', 'CATALOG_REFRESHING'))
-    }
     if (state.editing) return Promise.reject(catalogEditing())
-    const running = state.running ?? this.startRefresh(region, true)
+    if (state.running) {
+      const running = state.running
+      if (!running.manual) {
+        if (!this.settings?.read(region)) {
+          return Promise.reject(new QoderLlmError('The Qoder model catalog update was not saved.', 'CATALOG_SAVE_FAILED'))
+        }
+        running.manual = true
+      }
+      const pending = running.completion.then(models => {
+        if (running.deferred) {
+          throw new QoderLlmError('The Qoder model catalog update was not saved.', 'CATALOG_SAVE_FAILED')
+        }
+        return models
+      })
+      return this.joinRefresh(region, running, pending, signal)
+    }
+    const running = this.startRefresh(region, true)
     return this.joinRefresh(region, running, running.completion, signal)
   }
 
@@ -258,9 +278,10 @@ export class QoderCatalogLifecycle {
     const state = this.catalogs[region]
     const transport = this.activeTransport!
     const controller = new AbortController()
-    const knownAtStart = manual
-      ? new Set((this.settings?.read(region)?.models ?? this.options.configuredModels(region)).map(model => model.id))
-      : undefined
+    const snapshot = this.settings?.read(region)
+    const knownAtStart = snapshot !== undefined
+      ? new Set(snapshot.initialized === false ? [] : snapshot.models.map(model => model.id))
+      : new Set(this.options.hasConfiguredModels?.(region) === false ? [] : this.options.configuredModels(region).map(model => model.id))
     const discovery = Promise.resolve().then(async () => {
       if (controller.signal.aborted) throw aborted()
       const models = cached ?? await transport.discoverModels(controller.signal)
@@ -279,6 +300,7 @@ export class QoderCatalogLifecycle {
       }
       state.models = models.map(cloneCatalogModel)
       state.expiresAt = Date.now() + 5 * 60 * 1000
+      running.deferred = saved === undefined
       state.needsPersistence = saved === undefined
       try {
         void Promise.resolve(this.options.onDiscovered?.(transport, state.models)).catch(() => {})
@@ -307,19 +329,19 @@ export class QoderCatalogLifecycle {
     region: QoderRegion,
     models: readonly QoderCatalogModel[],
     running: CatalogRefresh,
-    knownAtStart?: ReadonlySet<string>,
+    knownAtStart: ReadonlySet<string>,
   ) {
     const state = this.catalogs[region]
     const signal = running.controller.signal
     try {
-      return await this.writeCatalog(region, current => {
-        const reconciled = reconcileQoderCatalog(current, models, running.manual)
-        if (!knownAtStart) return reconciled
-        const saved = new Set(current.map(model => model.id))
+      return await this.writeCatalog(region, (current, initialized) => {
+        const base = initialized ? current : []
+        const reconciled = reconcileQoderCatalog(base, models, true)
+        const saved = new Set(base.map(model => model.id))
         return reconciled.filter(model => saved.has(model.id) || !knownAtStart.has(model.id))
       }, {
         signal,
-        allowUnavailable: !running.manual,
+        allowUnavailable: () => !running.manual,
         onCommit: write => { running.committedWrite = write },
       })
     } catch (error) {
@@ -399,10 +421,10 @@ export class QoderCatalogLifecycle {
 
   private async writeCatalog(
     region: QoderRegion,
-    reconcile: (models: readonly QoderCatalogModel[]) => readonly QoderCatalogModel[],
+    reconcile: (models: readonly QoderCatalogModel[], initialized: boolean) => readonly QoderCatalogModel[],
     { signal, allowUnavailable, onCommit }: {
       signal?: AbortSignal
-      allowUnavailable?: boolean
+      allowUnavailable?: boolean | (() => boolean)
       onCommit?(write: CatalogWrite): void
     } = {},
   ): Promise<readonly QoderCatalogModel[] | undefined> {
@@ -412,17 +434,19 @@ export class QoderCatalogLifecycle {
       if (signal?.aborted || this.disposed) throw aborted()
       const snapshot = this.settings === settings ? settings?.read(region) : undefined
       if (!snapshot || !settings) {
-        if (allowUnavailable) return
+        const canDefer = typeof allowUnavailable === 'function' ? allowUnavailable() : allowUnavailable === true
+        if (canDefer) return
         throw new Error('Qoder catalog settings are unavailable.')
       }
-      const updated = reconcile(snapshot.models)
-      if (hasSameQoderDiscoveryMetadata(snapshot.models, updated)) return snapshot.models
+      const initialized = snapshot.initialized !== false
+      const updated = reconcile(snapshot.models, initialized)
+      if (initialized && hasSameQoderDiscoveryMetadata(snapshot.models, updated)) return snapshot.models
       const models = modelsFor(Config({ modelsByRegion: { [region]: updated } }), region)
-      if (hasSameQoderDiscoveryMetadata(snapshot.models, models)) return snapshot.models
+      if (initialized && hasSameQoderDiscoveryMetadata(snapshot.models, models)) return snapshot.models
       try {
         await settings.write(region, models, snapshot.revision)
         if (this.settings !== settings) throw new Error('Qoder catalog settings changed during the save.')
-        onCommit?.({ before: snapshot.models, after: models })
+        onCommit?.({ before: initialized ? snapshot.models : [], after: models })
         return models
       } catch (error) {
         if (!(error instanceof SettingsConflictError) || attempt >= delays.length) throw error

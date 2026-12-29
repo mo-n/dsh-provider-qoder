@@ -58,18 +58,33 @@ test('a manual refresh shares upstream discovery and keeps the region locked unt
   stop()
 })
 
-test('an automatic refresh rejects manual catalog edits and a concurrent manual refresh', async () => {
-  const { catalog, setTransport } = runtime()
+test('an automatic refresh rejects manual catalog edits and coalesces a concurrent manual refresh', async () => {
+  const { catalog, setTransport, getSelected, setSelected } = runtime()
   const upstream = deferred<readonly QoderCatalogModel[]>()
   let calls = 0
   setTransport(transport(() => { calls++; return upstream.promise }))
   const automatic = catalog.refresh()
-  await assert.rejects(catalog.refreshCatalog('global'), /being updated/)
   await assert.rejects(catalog.editCatalog('global', { action: 'delete', id: 'chosen' }), /being updated/)
+  const manualWithoutSettings = catalog.refreshCatalog('global')
   upstream.resolve(advertised(1))
   await automatic
+  await assert.rejects(manualWithoutSettings, { code: 'CATALOG_SAVE_FAILED' })
   assert.equal(calls, 1)
-  assert.deepEqual(catalog.models().map(model => model.id), ['chosen'])
+  assert.deepEqual(catalog.models().map(model => model.id), ['chosen', 'disabled'])
+
+  const nextUpstream = deferred<readonly QoderCatalogModel[]>()
+  setTransport(transport(() => { calls++; return nextUpstream.promise }))
+  catalog.bindSettings({
+    read: () => ({ models: getSelected(), revision: 0 }),
+    write: async (_region, models) => { setSelected(models) },
+  })
+  const nextAuto = catalog.refresh()
+  const joinedManual = catalog.refreshCatalog('global')
+  nextUpstream.resolve(advertised(2))
+  await nextAuto
+  assert.deepEqual((await joinedManual).map(model => model.id), ['chosen', 'disabled'])
+  assert.equal(calls, 2)
+  assert.deepEqual(getSelected().map(model => model.id), ['chosen', 'disabled'])
 })
 
 test('switching away and back invalidates discovery even if a transport is reused', async () => {
@@ -295,13 +310,18 @@ test('missing models retain their tier and manual enablement until they return a
   await automatic()
   assert.equal(getSelected()[0].enabled, false)
   const cleared = await catalog.editCatalog('global', { action: 'delete', id: missing.id })
-  assert.deepEqual(cleared, [])
+  assert.deepEqual(cleared.map(model => model.id), [other.id])
   remote = [other, missing]
   await automatic()
-  assert.deepEqual(getSelected(), [])
+  assert.deepEqual(getSelected().map(model => model.id), [other.id, missing.id])
+  assert.ok(getSelected().every(model => model.enabled !== false))
+  await catalog.editCatalog('global', { action: 'toggle', id: other.id, enabled: false })
+  await automatic()
+  assert.equal(getSelected().find(model => model.id === other.id)?.enabled, false)
   const manuallyFound = await catalog.refreshCatalog('global')
   assert.deepEqual(manuallyFound.map(model => model.id), [other.id, missing.id])
-  assert.ok(manuallyFound.every(model => model.enabled !== false))
+  assert.equal(manuallyFound.find(model => model.id === other.id)?.enabled, false)
+  assert.equal(manuallyFound.find(model => model.id === missing.id)?.enabled, undefined)
 })
 
 test('revision conflict rebases the discovery on the latest saved catalog', async () => {
@@ -325,7 +345,7 @@ test('revision conflict rebases the discovery on the latest saved catalog', asyn
   gate.resolve()
   await drain()
   assert.equal(writes, 2)
-  assert.deepEqual(stored.map(model => model.id), ['chosen'])
+  assert.deepEqual(stored.map(model => model.id), ['chosen', 'disabled'])
   assert.equal(stored[0].name, 'User edited')
   assert.equal(stored[0].contextWindow, 50_000)
   assert.equal(stored[0].maxTokens, 2048)
@@ -522,4 +542,89 @@ test('an empty discovery leaves the configured catalog intact', async () => {
   assert.equal(catalog.status('global').failure, 'fetch')
   assert.equal(catalog.status('global').refreshing, false)
   assert.deepEqual(catalog.models(), original)
+})
+
+test('uninitialized region initializes from upstream without persisting fallback models', async () => {
+  let initialized = false
+  let stored: readonly QoderCatalogModel[] = [{ id: 'fallback', name: 'Fallback' }]
+  const remoteModels = [{ id: 'upstream-a', name: 'Upstream A' }, { id: 'upstream-b', name: 'Upstream B' }]
+  const active = transport(async () => remoteModels)
+  const catalog = new QoderCatalogLifecycle({
+    resolveTransport: () => active,
+    region: () => 'china',
+    configuredModels: () => stored,
+    hasConfiguredModels: () => initialized,
+  })
+  await catalog.refresh()
+  assert.deepEqual(catalog.models().map(model => model.id), ['upstream-a', 'upstream-b'])
+
+  let writes = 0
+  catalog.bindSettings({
+    read: () => ({ models: stored, revision: 0, initialized }),
+    write: async (_region, models) => {
+      writes++
+      stored = models
+      initialized = true
+    },
+  })
+  await drain()
+  assert.equal(writes, 1)
+  assert.deepEqual(stored.map(model => model.id), ['upstream-a', 'upstream-b'])
+  assert.equal(stored.some(model => model.id === 'fallback'), false)
+})
+
+test('manual refresh joining during persistence rejects if settings become unavailable before retry', async () => {
+  const { catalog, setTransport, getSelected } = runtime()
+  setTransport(transport(async () => advertised(4)))
+  const writeStarted = deferred<void>()
+  const releaseWrite = deferred<void>()
+  let available = true
+  catalog.bindSettings({
+    read: () => (available ? { models: getSelected(), revision: 0 } : undefined),
+    write: async (_region, _models, expected) => {
+      writeStarted.resolve()
+      await releaseWrite.promise
+      throw new SettingsConflictError('provider-qoder' as SettingsNamespace, expected, expected + 1)
+    },
+  })
+
+  await catalog.discover()
+  await writeStarted.promise
+  const joinedManual = catalog.refreshCatalog('global')
+  available = false
+  releaseWrite.resolve()
+  await assert.rejects(joinedManual, { code: 'CATALOG_SAVE_FAILED' })
+  assert.equal(catalog.status('global').failure, 'save')
+})
+
+test('discovery-config host change clears cached models across regions and refreshes immediately', async () => {
+  let includeEnterprise = false
+  let calls = 0
+  const { catalog, setTransport, setRegion } = runtime()
+  setTransport(transport(async () => {
+    calls++
+    return includeEnterprise
+      ? [{ id: 'chosen', name: 'Chosen', priceFactor: 9 }, { id: 'ent', name: 'Enterprise' }]
+      : [{ id: 'chosen', name: 'Chosen', priceFactor: 9 }]
+  }))
+  setRegion('china')
+  await catalog.refresh()
+  assert.equal(catalog.models()[0].priceFactor, 9)
+
+  setRegion('global')
+  await catalog.refresh()
+  assert.equal(calls, 2)
+  assert.deepEqual(catalog.models().map(model => model.id), ['chosen'])
+
+  includeEnterprise = true
+  catalog.hostChanged('discovery-config')
+  await drain()
+  assert.equal(calls, 3)
+  assert.deepEqual(catalog.models().map(model => model.id), ['chosen', 'ent'])
+
+  setRegion('china')
+  assert.equal(catalog.models()[0].priceFactor, undefined)
+  await catalog.refresh()
+  assert.equal(calls, 4)
+  assert.deepEqual(catalog.models().map(model => model.id), ['chosen', 'ent'])
 })

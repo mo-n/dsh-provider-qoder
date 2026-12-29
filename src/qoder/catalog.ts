@@ -376,7 +376,7 @@ export function mergeQoderDiscoveryMetadata(
 export function reconcileQoderCatalog(
   configured: readonly QoderCatalogModel[],
   discovered: readonly QoderCatalogModel[],
-  includeNew: boolean,
+  includeNew = true,
 ): QoderCatalogModel[] {
   const advertised = new Set(discovered.map(model => model.id))
   const reconciled = mergeQoderDiscoveryMetadata(configured, discovered).map(model => {
