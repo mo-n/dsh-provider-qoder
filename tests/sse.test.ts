@@ -20,7 +20,7 @@ function data(body: unknown): string {
 
 const done = `data: ${JSON.stringify({ statusCodeValue: 200, body: '[DONE]' })}`
 
-test('legacy SSE skips quota and notification control frames inside or outside envelopes', async () => {
+test('parseQoderSse skips quota and notification control frames inside or outside envelopes', async () => {
   const controls = ['[NOT_EXCEED_QUOTA]', '[EXCEED_QUOTA]#{}', '[NOTIFICATIONS]#{"notifications":[]}']
   const chunks = []
   const observed: string[] = []

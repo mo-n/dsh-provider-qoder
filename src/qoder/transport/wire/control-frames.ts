@@ -1,4 +1,4 @@
-/** Non-model SSE data sent by Qoder's model transports. Never log its payload. */
+/** Non-model SSE data sent by Qoder's model transport. Never log its payload. */
 export type QoderControlFrameKind = 'done' | 'quota-available' | 'quota-exceeded' | 'notifications'
 
 export function qoderControlFrameKind(data: string): QoderControlFrameKind | undefined {

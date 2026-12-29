@@ -28,8 +28,8 @@ function options(extra: Partial<GenerateOptions> = {}): GenerateOptions {
   }
 }
 
-/** Decode the legacy COSY body after qoder's reversible body encoding. */
-function decodeLegacy(value: Uint8Array | string): QoderWireRequest {
+/** Decode the COSY body after qoder's reversible body encoding. */
+function decodeCosyBody(value: Uint8Array | string): QoderWireRequest {
   const custom = '_doRTgHZBKcGVjlvpC,@aFSx#DPuNJme&i*MzLOEn)sUrthbf%Y^w.(kIQyXqWA!'
   const standard = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
   const encoded = typeof value === 'string' ? Buffer.from(value, 'latin1') : Buffer.from(value)
@@ -86,7 +86,7 @@ test('tool result images can trim subscriber images without opening another Qode
         assert.ok(wireBody instanceof Uint8Array)
         wireBody = zstdDecompressSync(wireBody).toString('utf8')
       }
-      bodies.push(decodeLegacy(wireBody as string | Uint8Array))
+      bodies.push(decodeCosyBody(wireBody as string | Uint8Array))
       const chunk = { choices: [{ delta: { content: 'Answer' }, finish_reason: 'stop' }] }
       const frame = { statusCodeValue: 200, body: JSON.stringify(chunk) }
       return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, {
@@ -151,23 +151,23 @@ test('COSY envelopes aggregate unscoped requests into one five-minute run', asyn
 
   const first = await prepareQoderRequest(request, 'subscriber-a', wireMessages, undefined, undefined, tracker, 'global')
   const second = await prepareQoderRequest(request, 'subscriber-a', wireMessages, undefined, undefined, tracker, 'global')
-  const legacy = await buildQoderRequestBody(request, 'subscriber-a', wireMessages, undefined, undefined, tracker, 'global')
-  const legacyIdentity = {
-    request_id: legacy.request_id,
-    request_set_id: legacy.request_set_id,
-    chat_record_id: legacy.chat_record_id,
-    session_id: legacy.session_id,
-    business: legacy.business,
+  const cosy = await buildQoderRequestBody(request, 'subscriber-a', wireMessages, undefined, undefined, tracker, 'global')
+  const cosyIdentity = {
+    request_id: cosy.request_id,
+    request_set_id: cosy.request_set_id,
+    chat_record_id: cosy.chat_record_id,
+    session_id: cosy.session_id,
+    business: cosy.business,
   }
 
-  assertIdentity(legacyIdentity)
+  assertIdentity(cosyIdentity)
   assert.equal(first.sessionId, second.sessionId)
   assert.equal(first.business.id, second.business.id)
   assert.equal(first.requestSetId, second.requestSetId)
   assert.notEqual(first.chatRecordId, second.chatRecordId)
-  assert.equal(legacy.session_id, first.sessionId)
-  assert.equal(legacy.request_set_id, first.requestSetId)
-  assert.equal(legacy.business.id, first.business.id)
+  assert.equal(cosy.session_id, first.sessionId)
+  assert.equal(cosy.request_set_id, first.requestSetId)
+  assert.equal(cosy.business.id, first.business.id)
 
   now += 5 * 60 * 1000
   const next = await prepareQoderRequest(request, 'subscriber-a', wireMessages, undefined, undefined, tracker, 'global')
@@ -198,8 +198,8 @@ test('COSY encoding preserves UUID identity fields', async () => {
   const tracker = new QoderTurnTracker({ now: () => 1_000 })
   const request = options()
   const prepared = await prepareQoderRequest(request, 'subscriber-a', messages(), undefined, undefined, tracker, 'global')
-  const legacy = await buildQoderRequestBody(request, 'subscriber-a', messages(), undefined, undefined, tracker, 'global')
-  const decoded = decodeLegacy(qoderEncodeBodyBytes(JSON.stringify(legacy)))
+  const cosy = await buildQoderRequestBody(request, 'subscriber-a', messages(), undefined, undefined, tracker, 'global')
+  const decoded = decodeCosyBody(qoderEncodeBodyBytes(JSON.stringify(cosy)))
   assert.equal(decoded.request_set_id, prepared.requestSetId)
   assert.equal(decoded.session_id, prepared.sessionId)
   assert.equal(decoded.business.id, prepared.business.id)
@@ -217,9 +217,9 @@ test('authentication recovery repeats the complete prepared identity', async t =
   const clock = mockTime(t)
   const seen: QoderWireRequest[] = []
   let calls = 0
-  const credentials = { userID: 'subscriber-legacy-auth', authToken: 'initial', name: '', email: '', machineID: 'offline-machine' }
+  const credentials = { userID: 'subscriber-cosy-auth', authToken: 'initial', name: '', email: '', machineID: 'offline-machine' }
   const response = async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    seen.push(decodeLegacy(init?.body as string))
+    seen.push(decodeCosyBody(init?.body as string))
     calls += 1
     return calls === 1
       ? new Response('{"error":"unauthorized"}', { status: 401 })
