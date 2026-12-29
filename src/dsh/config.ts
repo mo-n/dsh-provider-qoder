@@ -26,6 +26,7 @@ export interface Config extends QoderClientSettings {
   requestCompressionLevel?: number
   modelTransport?: QoderModelTransport
   endpointDiscovery?: boolean
+  includeEnterpriseByok?: boolean
 }
 
 const catalogModel = z.object({
@@ -82,6 +83,8 @@ export const Config: z<Config> = z.object({
   modelTransport: z.union(['http', 'legacy'] as const).default('legacy'),
   endpointDiscovery: z.boolean().default(true)
     .description('Discover and health-probe Qoder public service endpoints without blocking requests'),
+  includeEnterpriseByok: z.boolean().default(false)
+    .description('Include enterprise BYOK (byok_enterprise) models from the Qoder model catalog'),
 })
 
 // DSH profile configuration is live; direct apply calls can also pass plain config.

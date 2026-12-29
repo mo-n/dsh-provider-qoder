@@ -20,6 +20,7 @@ Add options under the existing Qoder entry's `config`, preserving other fields:
     streamIdleTimeoutMs: 300000
     preserveThinking: true
     replaceSystemPrompt: true
+    includeEnterpriseByok: false
 ```
 
 These options are configured through YAML and have no editor in the plugin settings UI.
@@ -36,6 +37,7 @@ These options are configured through YAML and have no editor in the plugin setti
 | `streamIdleTimeoutMs` | `300000` (5 minutes) | SSE data idle timeout |
 | `preserveThinking` | `true` | Whether requests include historical reasoning content |
 | `replaceSystemPrompt` | `true` | Replaces the default DSH system prompt. |
+| `includeEnterpriseByok` | `false` | Include enterprise BYOK (`byok_enterprise`) models in the Qoder model catalog. After enabling, manually refresh models in **Settings → Qoder** to add newly discovered models to the saved catalog. |
 
 - Time values are positive integers in milliseconds; the queue wait limit must not exceed `2147483647`. `0` does not mean unlimited waiting.
 

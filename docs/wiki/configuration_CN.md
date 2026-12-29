@@ -20,6 +20,7 @@ Web profile 配置文件：`~/.dsh/profiles/web/cordis.patch.yml`。使用其他
     streamIdleTimeoutMs: 300000
     preserveThinking: true
     replaceSystemPrompt: true
+    includeEnterpriseByok: false
 ```
 
 以下选项仅通过 YAML 配置，设置页面不提供编辑入口。
@@ -36,6 +37,7 @@ Web profile 配置文件：`~/.dsh/profiles/web/cordis.patch.yml`。使用其他
 | `streamIdleTimeoutMs` | `300000`（5 分钟） | SSE 数据空闲超时时间 |
 | `preserveThinking` | `true` | 请求是否携带历史推理内容 |
 | `replaceSystemPrompt` | `true` |  替换dsh默认提示词。 |
+| `includeEnterpriseByok` | `false` | 在 Qoder 模型目录中包含企业专属 BYOK（`byok_enterprise`）模型。开启后需在 **设置 → Qoder** 中手动刷新模型，才能将新发现的模型加入已保存目录 |
 
 - 时间单位均为毫秒，要求正整数；排队上限最大为 `2147483647`。`0` 不表示无限等待。
 
