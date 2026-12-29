@@ -1308,3 +1308,122 @@ test('COSY SSE parsing completes or fails promptly when the upstream connection 
     assert.equal(cancelled, true, scenario.label)
   }
 })
+
+test('auxiliary calls skip main-turn queue ownership and endpoint pins', async t => {
+  let now = 1_000_000
+  t.mock.method(Date, 'now', () => now)
+  let discoveryCalls = 0
+  let captureCalls = 0
+  const chatHosts: Array<{ purpose: string; host: string }> = []
+  const run = { id: 'main-turn-run' }
+  const transport = createQoderTransport({
+    region: 'global',
+    endpointDiscovery: true,
+    resolvePat: async () => 'pt-offline',
+    resolveMachineId: () => 'offline-machine',
+    captureQueueLeaseOwner: () => {
+      captureCalls++
+      return { run, retain: () => true }
+    },
+    fetch: async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/jarv/api/v1/endpoints/public/encoded') {
+        discoveryCalls++
+        return Response.json({
+          inferNodes: discoveryCalls === 1
+            ? [{ url: 'https://node-a.qoder.sh', type: 'public', region: '1' }]
+            : [{ url: 'https://node-b.qoder.sh', type: 'public', region: '2' }],
+        })
+      }
+      if (url.pathname === '/algo/api/v1/ping') return new Response(null, { status: 204 })
+      if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-offline' })
+      if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'offline-user' })
+      if (url.pathname === '/algo/api/v2/service/pro/sse/agent_chat_generation') {
+        chatHosts.push({ purpose: activePurpose, host: url.hostname })
+        return new Response('data: [DONE]\n\n')
+      }
+      throw new Error(`unexpected URL: ${url.href}`)
+    },
+  })
+
+  let activePurpose = 'conversation'
+  const sessionId = 'aux-isolation-session' as GenerateOptions['sessionId']
+  await transport.warmupEndpoints?.()
+  for await (const _chunk of transport.stream({ ...textRequest(), sessionId })) continue
+  assert.equal(captureCalls, 1)
+
+  // Advance past the 5-minute discovery TTL so the next unpinned request sees node-b.
+  now += 5 * 60_000 + 1
+  for (const purpose of ['auto-review', 'translation', 'session-title', 'timeline-report'] as const) {
+    activePurpose = purpose
+    for await (const _chunk of transport.stream({
+      ...textRequest(),
+      sessionId,
+      purpose: purpose as GenerateOptions['purpose'],
+    })) continue
+  }
+  await transport.warmupEndpoints?.()
+
+  activePurpose = 'conversation-next'
+  for await (const _chunk of transport.stream({ ...textRequest(), sessionId })) continue
+
+  assert.equal(captureCalls, 2)
+  assert.equal(chatHosts[0]?.host, 'node-a.qoder.sh')
+  // Wait for SWR discovery refresh triggered after TTL expiry to settle on node-b.
+  assert.equal(chatHosts.at(-1)?.host, 'node-a.qoder.sh')
+  for (const purpose of ['auto-review', 'translation', 'session-title', 'timeline-report'] as const) {
+    activePurpose = `${purpose}-after-refresh`
+    for await (const _chunk of transport.stream({
+      ...textRequest(),
+      sessionId,
+      purpose: purpose as GenerateOptions['purpose'],
+    })) continue
+  }
+  const afterRefresh = chatHosts.filter(entry => entry.purpose.endsWith('-after-refresh'))
+  assert.equal(afterRefresh.length, 4)
+  assert.ok(afterRefresh.every(entry => entry.host === 'node-b.qoder.sh'), JSON.stringify(afterRefresh))
+})
+
+test('transport-level assertDispatchAllowed rejects auxiliary and session-less calls during unload', async () => {
+  let unloading = false
+  let fetchCalls = 0
+  let hostRunGuardCalls = 0
+  const transport = createQoderTransport({
+    region: 'global',
+    resolvePat: async () => 'pt-offline',
+    resolveMachineId: () => 'offline-machine',
+    captureQueueLeaseOwner: () => ({
+      run: {
+        id: 'main-run',
+        assertDispatchAllowed: () => {
+          hostRunGuardCalls++
+          throw new QoderLlmError('host run guard must not run for auxiliary calls', 'ABORTED')
+        },
+      },
+      retain: () => true,
+    }),
+    assertDispatchAllowed: () => {
+      if (unloading) throw new QoderLlmError('Qoder provider is unloading.', 'ABORTED')
+    },
+    fetch: async input => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-offline' })
+      if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'offline-user' })
+      fetchCalls++
+      return new Response('data: [DONE]\n\n')
+    },
+  })
+
+  unloading = true
+  for (const options of [
+    { ...textRequest(), sessionId: 'aux-unload-session' as GenerateOptions['sessionId'], purpose: 'auto-review' as GenerateOptions['purpose'] },
+    { ...textRequest(), sessionId: 'aux-unload-session' as GenerateOptions['sessionId'], purpose: 'translation' as GenerateOptions['purpose'] },
+    { ...textRequest(), sessionId: undefined },
+  ]) {
+    await assert.rejects(async () => {
+      for await (const _chunk of transport.stream(options)) continue
+    }, (error: unknown) => error instanceof QoderLlmError && error.code === 'ABORTED' && error.message === 'Qoder provider is unloading.')
+  }
+  assert.equal(fetchCalls, 0)
+  assert.equal(hostRunGuardCalls, 0)
+})

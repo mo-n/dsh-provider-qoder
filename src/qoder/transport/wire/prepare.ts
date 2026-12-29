@@ -45,11 +45,14 @@ export function qoderSessionId(userId: string, sessionId?: string, identityScope
 }
 
 
+const independentAuxiliaryPurposes = new Set(['session-title', 'compaction', 'timeline-report'])
+
 function callKind(options: GenerateOptions): QoderCallKind {
-  // Newer DSH hosts provide review attribution; older pinned host types do not
-  // yet include this purpose. Match only the explicit runtime value.
-  if (String(options.purpose) === 'auto-review') return 'auto-review'
-  return options.purpose === undefined ? 'conversation' : 'auxiliary'
+  if (options.purpose === undefined) return 'conversation'
+  const purpose = String(options.purpose)
+  if (independentAuxiliaryPurposes.has(purpose)) return 'auxiliary'
+  if (purpose === 'auto-review') return 'auto-review'
+  return 'auxiliary-window'
 }
 
 export function validateQoderRequestShape(options: GenerateOptions, model?: QoderCatalogModel, attachments?: QoderImageAttachments): void {
@@ -147,6 +150,7 @@ export async function prepareQoderRequest(
     {
       scope: JSON.stringify([identityScope, userId]),
       ...wireSessionId === undefined ? {} : { sessionId: wireSessionId },
+      ...kind === 'auto-review' || kind === 'auxiliary-window' ? { windowKey: String(options.purpose) } : {},
     },
   )
   return {

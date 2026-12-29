@@ -54,6 +54,12 @@ export interface QoderAdapterOptions {
   onModelsDiscovered?: (transport: QoderTransport, models: readonly QoderCatalogModel[]) => unknown
 }
 
+const sessionTierAuxiliaryPurposes = new Set(['compaction', 'timeline-report'])
+
+function usesSessionContextTier(purpose: GenerateOptions['purpose']): boolean {
+  return purpose === undefined || sessionTierAuxiliaryPurposes.has(String(purpose))
+}
+
 function modelInfo(provider: string, model: QoderCatalogModel): LlmModelInfo {
   return {
     provider,
@@ -198,15 +204,17 @@ export class QoderAdapter extends LlmAdapter {
   override prepareCall(provider: string, modelId: string, signal?: AbortSignal): Promise<PreparedAdapterCall> {
     if (signal?.aborted) return Promise.reject(new QoderLlmError('Qoder model resolution was aborted.', 'ABORTED'))
     const configured = this.resolveEffectiveModelForSession(modelId, this.agents?.currentInitiator()?.session?.id)
-    const snapshot = configured === undefined ? undefined : structuredClone(configured)
+    const base = this.effectiveModels().find(candidate => candidate.id === modelId)
+    const sessionSnapshot = configured === undefined ? undefined : structuredClone(configured)
+    const baseSnapshot = base === undefined ? undefined : structuredClone(base)
     const transport = this.resolveTransport()
-    return this.resolvedModel(provider, modelId, snapshot).then(model => ({
+    return this.resolvedModel(provider, modelId, sessionSnapshot).then(model => ({
       model,
       stream: options => {
         if (options.provider !== this.providerId) {
           throw new QoderLlmError(`Qoder adapter does not own provider "${options.provider}".`, 'INVALID_PROVIDER')
         }
-        return transport.stream(options, snapshot)
+        return transport.stream(options, usesSessionContextTier(options.purpose) ? sessionSnapshot : baseSnapshot)
       },
     }))
   }
@@ -245,7 +253,10 @@ export class QoderAdapter extends LlmAdapter {
     if (options.provider !== this.providerId) {
       throw new QoderLlmError(`Qoder adapter does not own provider "${options.provider}".`, 'INVALID_PROVIDER')
     }
-    const model = this.resolveEffectiveModelForSession(options.model || 'cmodel', options.sessionId)
+    const model = this.resolveEffectiveModelForSession(
+      options.model || 'cmodel',
+      usesSessionContextTier(options.purpose) ? options.sessionId : undefined,
+    )
     return this.resolveTransport().stream(options, model)
   }
 }

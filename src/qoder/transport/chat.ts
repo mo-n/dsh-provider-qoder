@@ -47,6 +47,8 @@ export interface QoderChatDependencies {
   modelQueueMaxWaitMs?: number
   /** Immutable boundary captured before I/O, independent of message-history inference. */
   hostRun?: QoderHostRun
+  /** Reject dispatch after provider unload starts, independent of any captured host turn. */
+  assertDispatchAllowed?: () => void
   onBusinessRequest?: (request: QoderBusinessRequest) => void
   onQueueUpdate?: (update: QoderQueueUpdate) => void
   onRefusal?: () => void
@@ -191,6 +193,7 @@ async function* streamAttempt(
             requestController.abort('response header timeout')
           }, dependencies.responseHeaderTimeoutMs)
           try {
+            dependencies.assertDispatchAllowed?.()
             dependencies.hostRun?.assertDispatchAllowed?.()
             requestController.signal.throwIfAborted()
             const reselect = typeof dependencies.reselectModelPool === 'function'
