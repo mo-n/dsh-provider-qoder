@@ -552,3 +552,80 @@ test('QoderAuthService honors timeout and caller abort when resolveMachineToken 
   await aborted
   assert.equal(fetchCalls, 0)
 })
+
+test('concurrent rejected credentials share one recovery exchange', async () => {
+  const started = deferred()
+  const release = deferred()
+  let exchanges = 0
+  const auth = new QoderAuthService({
+    resolveMachineId: () => 'machine-test',
+    fetch: (async (input: RequestInfo | URL) => {
+      if (String(input).includes('/jobToken/exchange')) {
+        exchanges++
+        if (exchanges === 2) { started.resolve(); await release.promise }
+        return new Response(JSON.stringify({ token: `jt-${exchanges}`, expires_in: 3600 }))
+      }
+      return new Response(JSON.stringify({ id: 'user-model' }))
+    }) as typeof fetch,
+  })
+  const rejected = await auth.getCredentials('pt-model')
+  assert.ok(rejected.expiresAt > Date.now())
+  const pending = Promise.all(Array.from({ length: 5 }, () => auth.refreshCredentials('pt-model', rejected)))
+  await started.promise
+  assert.equal(exchanges, 2)
+  release.resolve()
+  const results = await pending
+  assert.equal(exchanges, 2)
+  assert.ok(results.every(result => result === results[0]))
+  assert.ok(results[0].version > rejected.version)
+  assert.equal(await auth.refreshCredentials('pt-model', rejected), results[0])
+  assert.equal(exchanges, 2)
+})
+
+test('preflight refresh keeps a still-valid token after a temporary network error', async t => {
+  const time = mockTime(t)
+  let exchanges = 0
+  const auth = new QoderAuthService({
+    fetch: (async (input: RequestInfo | URL) => {
+      if (String(input).includes('/jobToken/exchange')) {
+        exchanges++
+        if (exchanges === 2) throw new Error('temporary network failure')
+        return new Response(JSON.stringify({ token: 'jt-valid', expires_in: 1 }))
+      }
+      return new Response(JSON.stringify({ id: 'user-model' }))
+    }) as typeof fetch,
+  })
+  const first = await auth.getCredentials('pt-model')
+  time.tick(799)
+  assert.equal(await auth.getCredentials('pt-model'), first)
+  assert.equal(exchanges, 1)
+  time.tick(51)
+  const second = await auth.getCredentials('pt-model')
+  assert.equal(second, first)
+  assert.equal(exchanges, 2)
+})
+
+test('invalidating credentials prevents an old exchange from repopulating the cache', async () => {
+  const entered = deferred()
+  let exchanges = 0
+  let releaseFirst: (() => void) | undefined
+  const firstStarted = new Promise<void>(resolve => { releaseFirst = resolve })
+  const auth = new QoderAuthService({
+    fetch: (async (input: RequestInfo | URL) => {
+      if (String(input).includes('/jobToken/exchange')) {
+        exchanges++
+        if (exchanges === 1) { entered.resolve(); await firstStarted }
+        return new Response(JSON.stringify({ token: `jt-${exchanges}`, expires_in: 3600 }))
+      }
+      return new Response(JSON.stringify({ id: 'user-model' }))
+    }) as typeof fetch,
+  })
+  const obsolete = auth.getCredentials('pt-model')
+  await entered.promise
+  auth.clear('pt-model')
+  const current = await auth.getCredentials('pt-model')
+  releaseFirst?.()
+  await assert.rejects(obsolete)
+  assert.equal(current.authToken, 'jt-2')
+  assert.equal((await auth.getCredentials('pt-model')).authToken, 'jt-2')
+})

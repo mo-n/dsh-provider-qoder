@@ -4,18 +4,8 @@ import { promisify } from 'node:util'
 import { QoderLlmError } from '../errors.ts'
 import type { QoderLogger } from './logging.ts'
 
-type Protocol = 'http' | 'legacy'
 type Rejection = 'unsupported_encoding' | 'invalid_json_at_origin' | 'signature_invalid'
-export interface QoderCompressionRejection {
-  status: number
-  contentType: string | null
-  serverRequestId?: string
-  body: string
-  bodyTruncated: boolean
-  probeTimedOut: boolean
-  reason?: Rejection
-}
-// Process-local, protocol + origin + path; never persist subscriber information.
+// Process-local, origin + path; never persist subscriber information.
 // A transient gateway/WAF response must not disable probing for the lifetime of
 // the process. Keep the endpoint disabled long enough to avoid retry storms,
 // then allow a later request to re-probe the capability.
@@ -36,9 +26,9 @@ function disableEndpoint(key: string, now = Date.now()): void {
   disabledEndpoints.set(key, now + requestCompressionDisableTtlMs)
 }
 
-function endpointKey(protocol: Protocol, url: string): string {
+function endpointKey(url: string): string {
   const { origin, pathname } = new URL(url)
-  return `${protocol}:${origin}${pathname}`
+  return `${origin}${pathname}`
 }
 
 function vpcEndpoint(url: string): boolean {
@@ -50,11 +40,11 @@ export const defaultRequestCompression = true
 export const defaultRequestCompressionMinChars = 4096
 export const defaultRequestCompressionLevel = 1
 
-export function compressionRejection(status: number, text: string, protocol: Protocol): Rejection | undefined {
+export function compressionRejection(status: number, text: string): Rejection | undefined {
   if (status === 415 && /zstd|content[- ]encoding|compressed (?:request|body)/iu.test(text)) return 'unsupported_encoding'
   if (status === 400 && /invalid.*json|invalid character|parse.*json|unexpected token|not valid json/iu.test(text)
     && /\\x28|\\u0028|0x28|(?:character|token)\s*['"]\(['"]/iu.test(text)) return 'invalid_json_at_origin'
-  if (protocol === 'legacy' && status === 403) {
+  if (status === 403) {
     let payload: unknown
     try { payload = JSON.parse(text) } catch { return undefined }
     if (payload && typeof payload === 'object') {
@@ -67,7 +57,7 @@ export function compressionRejection(status: number, text: string, protocol: Pro
 }
 
 /** Probe only rejection responses, without consuming the transport's response. */
-async function probe(response: Response, protocol: Protocol, signal: AbortSignal): Promise<QoderCompressionRejection | undefined> {
+async function probe(response: Response, signal: AbortSignal): Promise<Rejection | undefined> {
   if (![400, 403, 415].includes(response.status)) return undefined
   const reader = response.clone().body?.getReader()
   if (!reader) return undefined
@@ -75,7 +65,6 @@ async function probe(response: Response, protocol: Protocol, signal: AbortSignal
   const decoder = new TextDecoder()
   let remaining = 8192
   let text = ''
-  let truncated = false
   const interrupted = (): void => { void reader.cancel().catch(() => undefined) }
   deadline.addEventListener('abort', interrupted, { once: true })
   try {
@@ -83,18 +72,12 @@ async function probe(response: Response, protocol: Protocol, signal: AbortSignal
     while (remaining > 0 && !deadline.aborted) {
       const { value, done } = await reader.read()
       if (done) break
-      if (value.byteLength >= remaining) truncated = true
       text += decoder.decode(value.subarray(0, remaining), { stream: true })
       remaining -= Math.min(value.byteLength, remaining)
       try { JSON.parse(text); break } catch { /* Continue a bounded diagnostic. */ }
     }
     text += decoder.decode()
-    return {
-      status: response.status, contentType: response.headers.get('content-type'),
-      serverRequestId: response.headers.get('x-request-id') ?? undefined,
-      body: text, bodyTruncated: truncated, probeTimedOut: deadline.aborted,
-      reason: deadline.aborted ? undefined : compressionRejection(response.status, text, protocol),
-    }
+    return deadline.aborted ? undefined : compressionRejection(response.status, text)
   } catch { return undefined }
   finally {
     deadline.removeEventListener('abort', interrupted)
@@ -105,19 +88,16 @@ async function probe(response: Response, protocol: Protocol, signal: AbortSignal
 
 /** One instance per prepared model request; endpoint decisions survive requests. */
 export class QoderRequestCompression {
-  private fallbackAttempted = false
-  private pendingConfirmation?: string
   private compressedEndpoint?: string
   diagnostics?: { encoding: string; originalBytes: number; sentBytes: number; reason?: string }
 
   async send(options: {
-    url: string; protocol: Protocol; body: string; headers: Record<string, string>
+    url: string; body: string; headers: Record<string, string>
     minChars?: number; level?: number
     enabled?: boolean; signal: AbortSignal; logger?: QoderLogger; requestId: string
-    onRejection?: (rejection: QoderCompressionRejection) => Promise<void>
     dispatch: (body: string | Uint8Array<ArrayBuffer>, headers: Record<string, string>) => Promise<Response>
   }): Promise<Response> {
-    const { url, protocol, body, headers, signal, logger, requestId } = options
+    const { url, body, headers, signal, logger, requestId } = options
     let identityReason: string | undefined
     const dispatch = (wireBody: string | Uint8Array<ArrayBuffer>, wireHeaders: Record<string, string>): Promise<Response> => {
       this.diagnostics = {
@@ -126,22 +106,22 @@ export class QoderRequestCompression {
         sentBytes: typeof wireBody === 'string' ? Buffer.byteLength(wireBody) : wireBody.byteLength,
         ...identityReason === undefined ? {} : { reason: identityReason },
       }
-      logger?.debug?.('[Qoder Request] Dispatch', { requestId, protocol, ...this.diagnostics })
+      logger?.debug?.('[Qoder Request] Dispatch', { requestId, ...this.diagnostics })
       return options.dispatch(wireBody, wireHeaders)
     }
     signal.throwIfAborted()
+    this.compressedEndpoint = undefined
     const enabled = options.enabled ?? false
-    const key = endpointKey(protocol, url)
+    const key = endpointKey(url)
     const minChars = options.minChars ?? defaultRequestCompressionMinChars
     const level = options.level ?? defaultRequestCompressionLevel
     const existingEncoding = new Headers(headers).get('content-encoding')
     identityReason = !enabled ? 'disabled'
-      : this.fallbackAttempted ? 'fallback_already_attempted'
-        : vpcEndpoint(url) ? 'vpc_endpoint'
-          : endpointDisabled(key) ? 'endpoint_disabled'
-            : body.length < minChars ? 'below_threshold'
-              : typeof zlib.zstdCompress !== 'function' || zlib.constants.ZSTD_c_compressionLevel === undefined ? 'native_unavailable'
-                : existingEncoding && existingEncoding !== 'identity' ? 'existing_encoding' : undefined
+      : vpcEndpoint(url) ? 'vpc_endpoint'
+        : endpointDisabled(key) ? 'endpoint_disabled'
+          : body.length < minChars ? 'below_threshold'
+            : typeof zlib.zstdCompress !== 'function' || zlib.constants.ZSTD_c_compressionLevel === undefined ? 'native_unavailable'
+              : existingEncoding && existingEncoding !== 'identity' ? 'existing_encoding' : undefined
     if (identityReason) return dispatch(body, headers)
     let compressed: Buffer
     const original = Buffer.from(body, 'utf8')
@@ -152,7 +132,7 @@ export class QoderRequestCompression {
     } catch {
       signal.throwIfAborted()
       identityReason = 'compression_error'
-      logger?.warn?.('[Qoder Request] Zstd compression failed; sending identity', { requestId, protocol })
+      logger?.warn?.('[Qoder Request] Zstd compression failed; sending identity', { requestId })
       return dispatch(body, headers)
     }
     signal.throwIfAborted()
@@ -163,49 +143,33 @@ export class QoderRequestCompression {
     const identityHeaders = Object.fromEntries(Object.entries(headers).filter(([key]) =>
       !['content-length', 'content-encoding'].includes(key.toLowerCase())))
     logger?.debug?.('[Qoder Request] Sending zstd', {
-      requestId, protocol, originalBytes: original.byteLength, compressedBytes: compressed.byteLength, level,
+      requestId, originalBytes: original.byteLength, compressedBytes: compressed.byteLength, level,
     })
     this.compressedEndpoint = key
     const response = await dispatch(new Uint8Array(compressed), { ...identityHeaders, 'Content-Encoding': 'zstd' })
-    const rejection = await probe(response, protocol, signal)
+    const rejection = await probe(response, signal)
     signal.throwIfAborted()
-    if (rejection && options.onRejection) {
-      try { await options.onRejection(rejection) }
-      catch { logger?.warn?.('[Qoder Request] Compression rejection capture failed', { requestId, protocol, status: response.status }) }
-    }
-    signal.throwIfAborted()
-    if (!rejection?.reason) return response
-    if (protocol === 'legacy') {
-      void response.body?.cancel().catch(() => undefined)
-      this.rejectLegacy(response.status, rejection.reason)
-    }
-    this.fallbackAttempted = true
-    identityReason = rejection.reason
-    logger?.debug?.('[Qoder Request] Retrying identity', { requestId, protocol, reason: rejection.reason, status: response.status })
+    if (!rejection) return response
     void response.body?.cancel().catch(() => undefined)
-    const identityResponse = await dispatch(body, identityHeaders)
-    this.pendingConfirmation = key
-    return identityResponse
+    this.rejectCompression(response.status, rejection)
   }
 
   confirm(): void {
-    if (this.pendingConfirmation) disableEndpoint(this.pendingConfirmation)
-    this.pendingConfirmation = undefined
     this.compressedEndpoint = undefined
   }
 
-  /** Legacy may reject the encoding in its SSE envelope before model output. */
-  rejectLegacyError(error: unknown): void {
+  /** Qoder may reject the encoding in its SSE envelope before model output. */
+  rejectStreamError(error: unknown): void {
     if (!(error instanceof QoderLlmError) || !this.compressedEndpoint) return
     const status = error.failure.status
     const cause = error.cause
     if (typeof status !== 'number') return
     const text = typeof cause === 'string' ? cause : JSON.stringify(cause) ?? ''
-    const rejection = compressionRejection(status, text, 'legacy')
-    if (rejection) this.rejectLegacy(status, rejection)
+    const rejection = compressionRejection(status, text)
+    if (rejection) this.rejectCompression(status, rejection)
   }
 
-  private rejectLegacy(status: number, reason: Rejection): never {
+  private rejectCompression(status: number, reason: Rejection): never {
     if (this.compressedEndpoint) disableEndpoint(this.compressedEndpoint)
     // DSH retries with a new request identity. Never replay a model stream here.
     throw new QoderLlmError(`Qoder rejected Zstd (${reason}); retry without compression.`, 'TRANSPORT', { status })

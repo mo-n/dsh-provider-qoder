@@ -71,7 +71,6 @@ dsh plugin --profile web add dsh-provider-qoder
 
 插件支持通过 profile 的 YAML 配置文件（`cordis.patch.yml`）进行高级参数定制，包括：
 
-- **模型传输渠道**（`modelTransport`）。
 - **请求体压缩**（`requestCompression`）。
 - **排队与超时限制**（`modelQueueMaxWaitMs` / `streamIdleTimeoutMs` 等）。
 - **历史推理内容保留**（`preserveThinking`）。

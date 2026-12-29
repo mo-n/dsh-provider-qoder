@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { QoderLlmError } from '../src/qoder/errors.ts'
-import { parseModelServerSse } from '../src/qoder/transport/wire/model-server-sse.ts'
 import { parseQoderSse } from '../src/qoder/transport/wire/sse.ts'
 
 function streamOf(lines: readonly string[]): ReadableStream<Uint8Array> {
@@ -21,7 +20,7 @@ function data(body: unknown): string {
 
 const done = `data: ${JSON.stringify({ statusCodeValue: 200, body: '[DONE]' })}`
 
-test('legacy SSE skips quota and notification control frames inside or outside envelopes', async () => {
+test('parseQoderSse skips quota and notification control frames inside or outside envelopes', async () => {
   const controls = ['[NOT_EXCEED_QUOTA]', '[EXCEED_QUOTA]#{}', '[NOTIFICATIONS]#{"notifications":[]}']
   const chunks = []
   const observed: string[] = []
@@ -161,7 +160,7 @@ function toolFrame(...toolCalls: ReturnType<typeof toolDelta>[]) {
 
 const toolFinish = { choices: [{ delta: {}, finish_reason: 'tool_calls' }] }
 
-test('both SSE transports preserve calls when a named start reuses an index', async () => {
+test('parseQoderSse preserves calls when a named start reuses an index', async () => {
   const frames = [
     toolFrame(toolDelta(1, 'call-other', 'ping', '{}')),
     toolFrame(toolDelta(0, 'toolu_bdrk_a', 'read', '{"path":')),
@@ -170,20 +169,14 @@ test('both SSE transports preserve calls when a named start reuses an index', as
     toolFrame(toolDelta(0, undefined, undefined, '"b"}')),
     toolFinish,
   ]
-  const streams = [
-    parseQoderSse(streamOf([...frames.map(data), done])),
-    parseModelServerSse(streamOf([...frames.map(frame => 'data: ' + JSON.stringify(frame)), 'data: [DONE]'])),
-  ]
-  for (const stream of streams) {
-    const chunks: StreamChunk[] = []
-    for await (const chunk of stream) chunks.push(chunk)
-    assert.deepEqual(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block), [
-      { type: 'tool-call', id: 'toolu_bdrk_a', name: 'read', arguments: '{"path":"a"}' },
-      { type: 'tool-call', id: 'toolu_bdrk_b', name: 'read', arguments: '{"path":"b"}' },
-      { type: 'tool-call', id: 'call-other', name: 'ping', arguments: '{}' },
-    ])
-    assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'tool-calls' } })
-  }
+  const chunks: StreamChunk[] = []
+  for await (const chunk of parseQoderSse(streamOf([...frames.map(data), done]))) chunks.push(chunk)
+  assert.deepEqual(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block), [
+    { type: 'tool-call', id: 'toolu_bdrk_a', name: 'read', arguments: '{"path":"a"}' },
+    { type: 'tool-call', id: 'toolu_bdrk_b', name: 'read', arguments: '{"path":"b"}' },
+    { type: 'tool-call', id: 'call-other', name: 'ping', arguments: '{}' },
+  ])
+  assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'tool-calls' } })
 })
 
 test('parseQoderSse accepts two named calls without indices in one frame', async () => {

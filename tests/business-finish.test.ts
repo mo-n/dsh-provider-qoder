@@ -50,9 +50,9 @@ function finishEvent(init?: RequestInit): FinishEvent {
 }
 
 async function collect(stream: AsyncIterable<StreamChunk>): Promise<void> { for await (const _chunk of stream) { /* drain */ } }
-function response(protocol: 'legacy' | 'http'): Response {
+function response(): Response {
   const body = { choices: [{ delta: { content: 'answer' }, finish_reason: 'stop' }] }
-  return new Response(`data: ${JSON.stringify(protocol === 'legacy' ? { statusCodeValue: 200, body: JSON.stringify(body) } : body)}\n\ndata: [DONE]\n\n`)
+  return new Response(`data: ${JSON.stringify({ statusCodeValue: 200, body: JSON.stringify(body) })}\n\ndata: [DONE]\n\n`)
 }
 
 function transportOptions(runs: QoderQueueLeases, fetch: typeof globalThis.fetch): QoderTransportOptions {
@@ -62,105 +62,101 @@ function transportOptions(runs: QoderQueueLeases, fetch: typeof globalThis.fetch
   }
 }
 
-for (const protocol of ['legacy', 'http'] as const) {
-  test(`${protocol} keeps start through cancellation and first-step failure, then advances on a tool call`, async () => {
-    const runs = new QoderQueueLeases()
-    runs.start('finish-session', 1)
-    const aborted = new AbortController()
-    const attempts: Array<{ business: QoderBusiness; requestSetId: string; requestId: string }> = []
-    const transport = createQoderTransport({
-      ...transportOptions(runs, async (input, init) => {
-        if (String(input).includes('/business/finish')) return Response.json({})
-        const body = protocol === 'legacy' ? decode(String(init?.body)) : JSON.parse(String(init?.body))
-        const identity = protocol === 'legacy' ? body : body.metadata.context
-        attempts.push({
-          business: protocol === 'legacy' ? body.business : body.metadata.business,
-          requestSetId: identity.request_set_id,
-          requestId: identity.request_id,
-        })
-        if (attempts.length === 1) return new Response('data: [DONE]\n\n')
-        const chunk = { choices: [{ delta: { tool_calls: [{
-          index: 0, id: 'tool-call-1', type: 'function', function: { name: 'lookup', arguments: '{}' },
-        }] }, finish_reason: 'tool_calls' }] }
-        const frame = protocol === 'legacy' ? { statusCodeValue: 200, body: JSON.stringify(chunk) } : chunk
-        return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`)
-      }),
-      modelTransport: protocol,
-      logger: { debug: (message) => {
-        if (message === '[Qoder Stream] Request context' && attempts.length === 0) aborted.abort()
-      } },
-    })
-    try {
-      const input = request()
-      await assert.rejects(collect(transport.stream({ ...input, signal: aborted.signal })))
-      assert.equal(attempts.length, 0)
-      const finishes: string[] = []
-      for (let step = 0; step < 3; step++) {
-        for await (const chunk of transport.stream(input)) {
-          if (chunk.type === 'finish') finishes.push(chunk.reason.kind)
-        }
+test('keeps start through cancellation and first-step failure, then advances on a tool call', async () => {
+  const runs = new QoderQueueLeases()
+  runs.start('finish-session', 1)
+  const aborted = new AbortController()
+  const attempts: Array<{ business: QoderBusiness; requestSetId: string; requestId: string }> = []
+  const transport = createQoderTransport({
+    ...transportOptions(runs, async (input, init) => {
+      if (String(input).includes('/business/finish')) return Response.json({})
+      const body = decode(String(init?.body))
+      attempts.push({
+        business: body.business,
+        requestSetId: body.request_set_id,
+        requestId: body.request_id,
+      })
+      if (attempts.length === 1) return new Response('data: [DONE]\n\n')
+      const chunk = { choices: [{ delta: { tool_calls: [{
+        index: 0, id: 'tool-call-1', type: 'function', function: { name: 'lookup', arguments: '{}' },
+      }] }, finish_reason: 'tool_calls' }] }
+      const frame = { statusCodeValue: 200, body: JSON.stringify(chunk) }
+      return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`)
+    }),
+    logger: { debug: (message) => {
+      if (message === '[Qoder Stream] Request context' && attempts.length === 0) aborted.abort()
+    } },
+  })
+  try {
+    const input = request()
+    await assert.rejects(collect(transport.stream({ ...input, signal: aborted.signal })))
+    assert.equal(attempts.length, 0)
+    const finishes: string[] = []
+    for (let step = 0; step < 3; step++) {
+      for await (const chunk of transport.stream(input)) {
+        if (chunk.type === 'finish') finishes.push(chunk.reason.kind)
       }
-      assert.deepEqual(finishes, ['error', 'tool-calls', 'tool-calls'])
-      assert.deepEqual(attempts.map(attempt => attempt.business.stage), ['start', 'start', 'processing'])
-      assert.equal(new Set(attempts.map(attempt => attempt.business.id)).size, 1)
-      assert.equal(new Set(attempts.map(attempt => attempt.requestSetId)).size, 1)
-      assert.equal(new Set(attempts.map(attempt => attempt.requestId)).size, 3)
-      assert.ok(attempts.every(attempt => attempt.business.model_key === 'model-a'))
-    } finally {
-      await runs.dispose()
     }
-  })
-
-  test(`${protocol} reports one encoded, signed business finish only after committed turn/end`, async () => {
-    const ctx = new Context()
-    const runs = new QoderQueueLeases()
-    const fiber = ctx.plugin(scope => { bindQoderQueueLeases(scope, runs) })
-    await fiber.await()
-    const session = Session.create(SessionId('finish-session'))
-    ctx.emit('session/event', session, session.append('turn/start', { turn: 1 }))
-    const asks: Array<{ business: QoderBusiness; sessionId: string }> = []
-    const finishes: FinishEvent[] = []
-    const transport = createQoderTransport({ ...transportOptions(runs, (async (input, init) => {
-      const url = String(input)
-      if (url.includes('/business/finish')) {
-        assert.equal(url, 'https://api3.qoder.sh/algo/api/v2/service/business/finish?Encode=1')
-        assert.equal(init?.method, 'POST')
-        const event = finishEvent(init)
-        const headers = new Headers(init?.headers)
-        assert.equal(headers.get('cosy-user'), credentials.userID)
-        assert.equal(headers.get('x-request-id'), event.rid)
-        assert.equal(headers.get('x-session-id'), event.event_data.session_id)
-        const auth = headers.get('authorization')!.slice('Bearer COSY.'.length)
-        const split = auth.lastIndexOf('.')
-        const signed = [auth.slice(0, split), headers.get('cosy-key'), headers.get('cosy-date'), init?.body, computeSigPath(url)].join('\n')
-        assert.equal(createHash('md5').update(signed).digest('hex'), auth.slice(split + 1))
-        finishes.push(event)
-        return Response.json({})
-      }
-      const body = protocol === 'legacy' ? decode(String(init?.body)) : JSON.parse(String(init?.body))
-      asks.push({ business: protocol === 'legacy' ? body.business : body.metadata.business, sessionId: protocol === 'legacy' ? body.session_id : body.metadata.context.session_id })
-      return response(protocol)
-    }) as typeof fetch), modelTransport: protocol })
-    await collect(transport.stream(request()))
-    await collect(transport.stream({ ...request(), messages: [] }))
-    assert.equal(asks[0].business.id, asks[1].business.id)
-    assert.equal(finishes.length, 0)
-    const end = session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    ctx.emit('session/event', session, end)
-    await nextTurn()
-    assert.equal(finishes.length, 1)
-    const event = finishes[0]
-    assert.deepEqual({ ...event, rid: '', event_time: 0, event_data: undefined }, { event_type: 'BUSINESS_FINISH', mid: credentials.machineID, aid: '', rid: '', oid: credentials.organizationId, yid: '', uid: credentials.userID, event_time: 0, event_data: undefined })
-    assert.deepEqual(event.event_data, { session_id: asks[0].sessionId, business: {
-      product: asks[0].business.product, version: asks[0].business.version, type: 'agent', id: asks[0].business.id,
-      model_key: 'model-a', end_at: end.time, stage: 'complete', name: asks[0].business.name,
-    } })
-    ctx.emit('session/event', session, end)
+    assert.deepEqual(finishes, ['error', 'tool-calls', 'tool-calls'])
+    assert.deepEqual(attempts.map(attempt => attempt.business.stage), ['start', 'start', 'processing'])
+    assert.equal(new Set(attempts.map(attempt => attempt.business.id)).size, 1)
+    assert.equal(new Set(attempts.map(attempt => attempt.requestSetId)).size, 1)
+    assert.equal(new Set(attempts.map(attempt => attempt.requestId)).size, 3)
+    assert.ok(attempts.every(attempt => attempt.business.model_key === 'model-a'))
+  } finally {
     await runs.dispose()
-    await fiber.dispose()
-    assert.equal(finishes.length, 1)
-  })
-}
+  }
+})
+
+test('reports one encoded, signed business finish only after committed turn/end', async () => {
+  const ctx = new Context()
+  const runs = new QoderQueueLeases()
+  const fiber = ctx.plugin(scope => { bindQoderQueueLeases(scope, runs) })
+  await fiber.await()
+  const session = Session.create(SessionId('finish-session'))
+  ctx.emit('session/event', session, session.append('turn/start', { turn: 1 }))
+  const asks: Array<{ business: QoderBusiness; sessionId: string }> = []
+  const finishes: FinishEvent[] = []
+  const transport = createQoderTransport(transportOptions(runs, (async (input, init) => {
+    const url = String(input)
+    if (url.includes('/business/finish')) {
+      assert.equal(url, 'https://api3.qoder.sh/algo/api/v2/service/business/finish?Encode=1')
+      assert.equal(init?.method, 'POST')
+      const event = finishEvent(init)
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get('cosy-user'), credentials.userID)
+      assert.equal(headers.get('x-request-id'), event.rid)
+      assert.equal(headers.get('x-session-id'), event.event_data.session_id)
+      const auth = headers.get('authorization')!.slice('Bearer COSY.'.length)
+      const split = auth.lastIndexOf('.')
+      const signed = [auth.slice(0, split), headers.get('cosy-key'), headers.get('cosy-date'), init?.body, computeSigPath(url)].join('\n')
+      assert.equal(createHash('md5').update(signed).digest('hex'), auth.slice(split + 1))
+      finishes.push(event)
+      return Response.json({})
+    }
+    const body = decode(String(init?.body))
+    asks.push({ business: body.business, sessionId: body.session_id })
+    return response()
+  }) as typeof fetch))
+  await collect(transport.stream(request()))
+  await collect(transport.stream({ ...request(), messages: [] }))
+  assert.equal(asks[0].business.id, asks[1].business.id)
+  assert.equal(finishes.length, 0)
+  const end = session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  ctx.emit('session/event', session, end)
+  await nextTurn()
+  assert.equal(finishes.length, 1)
+  const event = finishes[0]
+  assert.deepEqual({ ...event, rid: '', event_time: 0, event_data: undefined }, { event_type: 'BUSINESS_FINISH', mid: credentials.machineID, aid: '', rid: '', oid: credentials.organizationId, yid: '', uid: credentials.userID, event_time: 0, event_data: undefined })
+  assert.deepEqual(event.event_data, { session_id: asks[0].sessionId, business: {
+    product: asks[0].business.product, version: asks[0].business.version, type: 'agent', id: asks[0].business.id,
+    model_key: 'model-a', end_at: end.time, stage: 'complete', name: asks[0].business.name,
+  } })
+  ctx.emit('session/event', session, end)
+  await runs.dispose()
+  await fiber.dispose()
+  assert.equal(finishes.length, 1)
+})
 
 test('business finish retains every model, region, subscriber and session scope across replaced transports', async () => {
   const runs = new QoderQueueLeases()
@@ -171,7 +167,7 @@ test('business finish retains every model, region, subscriber and session scope 
   const send = (async (input, init) => {
     if (String(input).includes('/business/finish')) { sent.push({ url: String(input), event: finishEvent(init) }); return Response.json({}) }
     asks.push(decode(String(init?.body)).business)
-    return response('legacy')
+    return response()
   }) as typeof fetch
   const options = transportOptions(runs, send)
   const first = createQoderTransport(options)
@@ -203,7 +199,7 @@ test('auxiliary and standalone calls never finalize or displace a hosted subscri
   const transport = createQoderTransport(transportOptions(runs, (async (input, init) => {
     if (String(input).includes('/business/finish')) { sent.push(finishEvent(init)); return Response.json({}) }
     asks.push(decode(String(init?.body)).business)
-    return response('legacy')
+    return response()
   }) as typeof fetch))
   await collect(transport.stream(request()))
   await collect(transport.stream({ ...request(), purpose: 'session-title' }))
@@ -233,7 +229,7 @@ for (const imageOrder of ['after', 'before', 'failed before'] as const) {
       }
       dispatched.push(body.business)
       agentName = body.business.name
-      return response('legacy')
+      return response()
     }) as typeof fetch))
     const image = () => transport.generateImage!({ prompt: 'tool prompt', sessionId: 'finish-session' })
     if (imageOrder === 'before') await image()
@@ -265,7 +261,7 @@ test('preparation completing after turn/end retains its original run and origina
   const oldTransport = createQoderTransport({ ...transportOptions(runs, (async (input, init) => {
     if (String(input).includes('/business/finish')) { sent.push(finishEvent(init)); return Response.json({}) }
     asks.push(decode(String(init?.body)).business)
-    return response('legacy')
+    return response()
   }) as typeof fetch), resolveCredential: async () => {
     if (oldPreparation) { oldPreparation = false; waiting.resolve(); await ready.promise }
     return { key: 'old', resolve: async () => credentials }
@@ -288,7 +284,7 @@ test('preparation completing after turn/end retains its original run and origina
   assert.equal(sent[1].event_data.business.id, asks[0].id)
 })
 
-for (const route of ['legacy', 'http', 'image'] as const) {
+for (const route of ['model', 'image'] as const) {
   test(`unload blocks a captured ${route} request still resolving credentials`, async () => {
     const runs = new QoderQueueLeases()
     runs.start('finish-session', 1)
@@ -300,7 +296,6 @@ for (const route of ['legacy', 'http', 'image'] as const) {
         dispatched++
         return Response.json({})
       }),
-      modelTransport: route === 'http' ? 'http' : 'legacy',
       resolveCredential: async () => ({
         key: 'browser',
         resolve: async () => {
@@ -453,7 +448,7 @@ test('later matching requests update the credential lease while preserving origi
   const send = (async (input, init) => {
     if (String(input).includes('/business/finish')) { sent.push(finishEvent(init)); return Response.json({}) }
     dispatchedNames.push(decode(String(init?.body)).business.name)
-    return response('legacy')
+    return response()
   }) as typeof fetch
   const initial = createQoderTransport({ ...transportOptions(runs, send),
     resolveCredential: async () => ({ key: 'old', resolve: async () => { if (!oldValid) throw new Error('old lease revoked'); return credentials } }),

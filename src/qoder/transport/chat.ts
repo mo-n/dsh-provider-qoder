@@ -181,7 +181,7 @@ async function* streamAttempt(
     for (let attempt = 0; attempt < 2; attempt++) {
       if (options.signal?.aborted) throw aborted('Request was aborted.')
       response = await compression.send({
-        url: chatUrl, protocol: 'legacy', body: encodedBytes.toString('latin1'),
+        url: chatUrl, body: encodedBytes.toString('latin1'),
         enabled: dependencies.requestCompression,
         minChars: dependencies.requestCompressionMinChars, level: dependencies.requestCompressionLevel, signal: requestController.signal,
         logger: dependencies.logger, requestId: request.request_id,
@@ -282,7 +282,6 @@ async function* streamAttempt(
         httpStatus: response.status,
         onControlFrame: kind => {
           if (kind !== 'done') dependencies.logger?.warn?.('[Qoder Stream] Control frame skipped', {
-            transport: 'legacy',
             kind,
             ...reqId === undefined ? {} : { requestId: reqId },
           })
@@ -307,7 +306,7 @@ async function* streamAttempt(
         yield chunk
       }
     } catch (error) {
-      if (chunkCount === 0 && !outputStarted) compression.rejectLegacyError(error)
+      if (chunkCount === 0 && !outputStarted) compression.rejectStreamError(error)
       throw error
     }
 

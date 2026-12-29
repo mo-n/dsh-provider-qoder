@@ -4,7 +4,7 @@ import { defaultModelQueueMaxWaitMs } from '../qoder/queue.ts'
 import z from '@deepseek-ai/schemastery'
 import { defaultModels, type QoderCatalogModel } from '../qoder/catalog.ts'
 import type { QoderRegion } from '../qoder/region.ts'
-import { defaultResponseHeaderTimeoutMs, defaultStreamIdleTimeoutMs, defaultRequestCompression, defaultRequestCompressionMinChars, defaultRequestCompressionLevel, type QoderModelTransport } from '../qoder/transport/index.ts'
+import { defaultResponseHeaderTimeoutMs, defaultStreamIdleTimeoutMs, defaultRequestCompression, defaultRequestCompressionMinChars, defaultRequestCompressionLevel } from '../qoder/transport/index.ts'
 import { QODER_SETTING_DEFAULTS, type QoderClientSettings, type QoderWebSearchMode } from './settings-contract.ts'
 
 export interface QoderModelsByRegion {
@@ -12,7 +12,7 @@ export interface QoderModelsByRegion {
   china?: QoderCatalogModel[]
 }
 
-export type { QoderModelTransport, QoderWebSearchMode }
+export type { QoderWebSearchMode }
 
 export interface Config extends QoderClientSettings {
   modelQueueMaxWaitMs?: number
@@ -24,7 +24,6 @@ export interface Config extends QoderClientSettings {
   requestCompression?: boolean
   requestCompressionMinChars?: number
   requestCompressionLevel?: number
-  modelTransport?: QoderModelTransport
   endpointDiscovery?: boolean
   includeEnterpriseByok?: boolean
 }
@@ -80,7 +79,6 @@ export const Config: z<Config> = z.object({
   requestCompression: z.boolean().default(defaultRequestCompression),
   requestCompressionMinChars: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(defaultRequestCompressionMinChars),
   requestCompressionLevel: z.number().step(1).min(1).max(22).default(defaultRequestCompressionLevel),
-  modelTransport: z.union(['http', 'legacy'] as const).default('legacy'),
   endpointDiscovery: z.boolean().default(true)
     .description('Discover and health-probe Qoder public service endpoints without blocking requests'),
   includeEnterpriseByok: z.boolean().default(false)

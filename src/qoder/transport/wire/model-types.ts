@@ -1,4 +1,4 @@
-/** Values shared by Qoder's model protocols before route-specific encoding. */
+/** Shared model message, tool, and business values for Qoder requests. */
 
 export interface QoderWireToolCall {
   id: string

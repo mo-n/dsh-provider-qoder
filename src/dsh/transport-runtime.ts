@@ -15,7 +15,6 @@ export function transportConfig(value: Config) {
     requestCompression: value.requestCompression ?? defaultRequestCompression,
     requestCompressionMinChars: value.requestCompressionMinChars ?? defaultRequestCompressionMinChars,
     requestCompressionLevel: value.requestCompressionLevel ?? defaultRequestCompressionLevel,
-    modelTransport: value.modelTransport ?? 'legacy',
     endpointDiscovery: value.endpointDiscovery ?? true,
     includeEnterpriseByok: value.includeEnterpriseByok ?? false,
   }
