@@ -1406,15 +1406,17 @@ test('transport-level assertDispatchAllowed rejects auxiliary and session-less c
       if (unloading) throw new QoderLlmError('Qoder provider is unloading.', 'ABORTED')
     },
     fetch: async input => {
+      fetchCalls++
       const url = new URL(String(input))
       if (url.pathname.endsWith('/jobToken/exchange')) return Response.json({ token: 'jt-offline' })
       if (url.pathname.endsWith('/userinfo')) return Response.json({ id: 'offline-user' })
-      fetchCalls++
       return new Response('data: [DONE]\n\n')
     },
   })
 
   unloading = true
+  const isUnloadingError = (error: unknown) =>
+    error instanceof QoderLlmError && error.code === 'ABORTED' && error.message === 'Qoder provider is unloading.'
   for (const options of [
     { ...textRequest(), sessionId: 'aux-unload-session' as GenerateOptions['sessionId'], purpose: 'auto-review' as GenerateOptions['purpose'] },
     { ...textRequest(), sessionId: 'aux-unload-session' as GenerateOptions['sessionId'], purpose: 'translation' as GenerateOptions['purpose'] },
@@ -1422,8 +1424,10 @@ test('transport-level assertDispatchAllowed rejects auxiliary and session-less c
   ]) {
     await assert.rejects(async () => {
       for await (const _chunk of transport.stream(options)) continue
-    }, (error: unknown) => error instanceof QoderLlmError && error.code === 'ABORTED' && error.message === 'Qoder provider is unloading.')
+    }, isUnloadingError)
   }
+  await assert.rejects(() => transport.getVideoTask!('video-task-1'), isUnloadingError)
+  await assert.rejects(() => transport.getVideoTask!('video-task-1', undefined, 'aux-unload-session'), isUnloadingError)
   assert.equal(fetchCalls, 0)
   assert.equal(hostRunGuardCalls, 0)
 })

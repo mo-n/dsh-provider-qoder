@@ -437,6 +437,7 @@ export async function getVideoTask(
 ): Promise<QoderVideoTaskInfo> {
   const validTaskId = validateVideoTaskId(taskId)
   signal?.throwIfAborted()
+  deps.assertDispatchAllowed?.()
   const requestId = randomUUID()
   const timeout = AbortSignal.timeout(deps.statusTimeoutMs ?? defaultVideoStatusTimeoutMs)
   const activeSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
@@ -448,6 +449,7 @@ export async function getVideoTask(
   const wireSessionId = sessionId === undefined ? undefined : qoderSessionId(credentials.userID, sessionId, deps.region)
   for (let attempt = 0; attempt < 2; attempt++) {
     activeSignal.throwIfAborted()
+    deps.assertDispatchAllowed?.()
     let dispatched = false
     let gotHttpStatus = false
     let response: Response

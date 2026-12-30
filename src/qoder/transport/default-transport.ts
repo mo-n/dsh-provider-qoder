@@ -274,6 +274,7 @@ export class DefaultQoderTransport implements QoderTransport {
   }
 
   private async videoToolDependencies(signal?: AbortSignal, hostRun?: QoderHostRun): Promise<VideoToolDependencies> {
+    this.assertDispatchAllowed?.()
     const lease = await this.lease(signal)
     const endpointRoute = this.resolveInferenceRoute(hostRun)
     const rememberLease = async (nextSignal?: AbortSignal, rejectedToken?: string) => {
@@ -304,6 +305,7 @@ export class DefaultQoderTransport implements QoderTransport {
   }
 
   private async imageToolDependencies(signal?: AbortSignal, hostRun?: QoderHostRun): Promise<ImageToolDependencies> {
+    this.assertDispatchAllowed?.()
     const lease = await this.lease(signal)
     const endpointRoute = this.resolveInferenceRoute(hostRun)
     return { fetch: this.fetchImpl, region: this.region, logger: this.logger, endpointRoute,
@@ -369,6 +371,7 @@ export class DefaultQoderTransport implements QoderTransport {
     // Phase 1: static validation finishes before credential resolution or any
     // provider I/O, so an unusable request never consumes a subscription.
     validateQoderRequestShape(options, model, this.attachments)
+    this.assertDispatchAllowed?.()
     // Phase 2: credentials, which the center image exchange must be able to sign with.
     const lease = await this.lease(options.signal)
     const credentials = await lease.resolve(options.signal)

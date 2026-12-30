@@ -69,6 +69,7 @@ export async function* streamQoderChat(
   messages: QoderWireMessage[],
   dependencies: QoderChatDependencies,
 ): AsyncGenerator<StreamChunk> {
+  dependencies.assertDispatchAllowed?.()
   // The host boundary prevents a compacted, identical next turn from reusing a
   // queue key that an older asynchronous finish can still release.
   const prepared = await prepareQoderRequest(options, credentials.userID, messages, model, undefined, undefined, dependencies.region, dependencies.hostRun)
