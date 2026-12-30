@@ -60,7 +60,7 @@ export interface QoderTurnIdentity {
  * the same provider with the same session identity but a message list of their
  * own, and those must never move a turn's boundary.
  */
-export type QoderCallKind = 'conversation' | 'auxiliary' | 'auto-review'
+export type QoderCallKind = 'conversation' | 'auxiliary' | 'auto-review' | 'auxiliary-window'
 
 /** Bounded per-session memory: one entry per conversation this process serves. */
 export interface QoderTurnTrackerOptions {
@@ -96,6 +96,8 @@ export interface QoderTurnResolveOptions {
   sessionId?: string
   /** Opening label for a run first reached through image generation. */
   fallbackBusinessName?: string
+  /** Aggregation bucket key for windowed auxiliary calls; defaults to the call kind. */
+  windowKey?: string
 }
 
 interface SessionTurnState {
@@ -261,12 +263,14 @@ export class QoderTurnTracker {
   ): QoderTurnIdentity {
     const now = this.now()
 
-    // Explicit review calls have their own fixed-time grouping. A supplied DSH
-    // session isolates reviews from other conversations; the captured host run
-    // must not let reviews open or claim the main conversation identity.
-    if (kind === 'auto-review' && resolveOptions.scope !== undefined) {
+    // Explicit review and other windowed auxiliary calls have their own
+    // per-purpose fixed-time grouping. A supplied DSH session isolates them
+    // from other conversations; the captured host run must not let them open
+    // or claim the main conversation identity.
+    if ((kind === 'auto-review' || kind === 'auxiliary-window') && resolveOptions.scope !== undefined) {
+      const bucket = resolveOptions.windowKey ?? (kind === 'auto-review' ? 'auto-review' : 'auxiliary')
       return this.resolveAggregationWindow(
-        JSON.stringify(['auto-review', resolveOptions.scope, sessionId ?? null]),
+        JSON.stringify([bucket, resolveOptions.scope, sessionId ?? null]),
         modelKey ?? '', requestId, messages, now, resolveOptions.sessionId,
       )
     }

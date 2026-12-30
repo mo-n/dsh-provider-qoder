@@ -72,6 +72,7 @@ export class DefaultQoderTransport implements QoderTransport {
   private readonly onQueueUpdate: QoderTransportOptions['onQueueUpdate']
   private readonly onModelRefusal: QoderTransportOptions['onModelRefusal']
   private readonly captureQueueLeaseOwner: QoderTransportOptions['captureQueueLeaseOwner']
+  private readonly assertDispatchAllowed: QoderTransportOptions['assertDispatchAllowed']
   private readonly consumePostCompact: QoderTransportOptions['consumePostCompact']
 
   constructor(options: QoderTransportOptions) {
@@ -79,6 +80,7 @@ export class DefaultQoderTransport implements QoderTransport {
     this.onQueueUpdate = options.onQueueUpdate
     this.onModelRefusal = options.onModelRefusal
     this.captureQueueLeaseOwner = options.captureQueueLeaseOwner
+    this.assertDispatchAllowed = options.assertDispatchAllowed
     this.consumePostCompact = options.consumePostCompact
     this.region = options.region
     this.requestCompression = options.requestCompression ?? defaultRequestCompression
@@ -272,6 +274,7 @@ export class DefaultQoderTransport implements QoderTransport {
   }
 
   private async videoToolDependencies(signal?: AbortSignal, hostRun?: QoderHostRun): Promise<VideoToolDependencies> {
+    this.assertDispatchAllowed?.()
     const lease = await this.lease(signal)
     const endpointRoute = this.resolveInferenceRoute(hostRun)
     const rememberLease = async (nextSignal?: AbortSignal, rejectedToken?: string) => {
@@ -290,7 +293,10 @@ export class DefaultQoderTransport implements QoderTransport {
         data,
         mediaType: mediaType as RequestImageAttachment['mediaType'],
       }, credentials, nextSignal),
-      assertDispatchAllowed: hostRun?.assertDispatchAllowed,
+      assertDispatchAllowed: () => {
+        this.assertDispatchAllowed?.()
+        hostRun?.assertDispatchAllowed?.()
+      },
       onBusinessRequest: request => retainQoderBusiness(hostRun, request, {
         fetch: this.fetchImpl, region: this.region, logger: this.logger, inferenceRoute: endpointRoute,
         resolveCredentials: (nextSignal, rejectedToken) => lease.resolve(nextSignal, rejectedToken),
@@ -299,12 +305,16 @@ export class DefaultQoderTransport implements QoderTransport {
   }
 
   private async imageToolDependencies(signal?: AbortSignal, hostRun?: QoderHostRun): Promise<ImageToolDependencies> {
+    this.assertDispatchAllowed?.()
     const lease = await this.lease(signal)
     const endpointRoute = this.resolveInferenceRoute(hostRun)
     return { fetch: this.fetchImpl, region: this.region, logger: this.logger, endpointRoute,
       resolveCredentials: nextSignal => lease.resolve(nextSignal),
       refreshCredentials: (rejected, nextSignal) => lease.resolve(nextSignal, rejected.authToken),
-      assertDispatchAllowed: hostRun?.assertDispatchAllowed,
+      assertDispatchAllowed: () => {
+        this.assertDispatchAllowed?.()
+        hostRun?.assertDispatchAllowed?.()
+      },
       onBusinessRequest: request => retainQoderBusiness(hostRun, request, {
         fetch: this.fetchImpl, region: this.region, logger: this.logger, inferenceRoute: endpointRoute,
         resolveCredentials: (nextSignal, rejectedToken) => lease.resolve(nextSignal, rejectedToken),
@@ -353,11 +363,15 @@ export class DefaultQoderTransport implements QoderTransport {
     model?: QoderCatalogModel,
   ): AsyncGenerator<StreamChunk> {
     if (options.signal?.aborted) throw aborted('Request was aborted prior to generation.')
-    const queueOwner = options.sessionId === undefined ? undefined : this.captureQueueLeaseOwner?.(String(options.sessionId))
+    const isConversation = options.purpose === undefined
+    const queueOwner = isConversation && options.sessionId !== undefined
+      ? this.captureQueueLeaseOwner?.(String(options.sessionId))
+      : undefined
 
     // Phase 1: static validation finishes before credential resolution or any
     // provider I/O, so an unusable request never consumes a subscription.
     validateQoderRequestShape(options, model, this.attachments)
+    this.assertDispatchAllowed?.()
     // Phase 2: credentials, which the center image exchange must be able to sign with.
     const lease = await this.lease(options.signal)
     const credentials = await lease.resolve(options.signal)
@@ -408,7 +422,8 @@ export class DefaultQoderTransport implements QoderTransport {
         catch { this.logger?.warn?.('[Qoder Stream] Could not publish model refusal') }
       },
       hostRun: queueOwner?.run,
-      onBusinessRequest: options.purpose === undefined ? request => retainQoderBusiness(queueOwner?.run, request, {
+      assertDispatchAllowed: this.assertDispatchAllowed,
+      onBusinessRequest: isConversation ? request => retainQoderBusiness(queueOwner?.run, request, {
         fetch: this.fetchImpl, region: this.region, logger: this.logger, inferenceRoute,
         resolveCredentials: (signal, rejectedToken) => lease.resolve(signal, rejectedToken),
       }) : undefined,

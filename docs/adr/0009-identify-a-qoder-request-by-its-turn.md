@@ -10,7 +10,7 @@ The transport aligns turn identity with Qoder's upstream aggregation model:
 
 ## Auxiliary Calls and Isolation
 
-- **Auxiliary host calls** (session titles, history compaction, and explicit `auto-review` calls) run under independent agent runs or bounded review aggregation windows. They never open, displace, or claim subscriber turn records.
+- **Auxiliary host calls**: Low-frequency single-shot auxiliary calls (`session-title`, `compaction`, and `timeline-report`) run under independent agent runs. Other auxiliary host calls (`auto-review`, translation, etc.) share per-purpose bounded request aggregation windows. They never open, displace, or claim subscriber turn records.
 - **Fallback aggregation**: Calls lacking host session context share a bounded request aggregation window per service region, subscriber, and model, preventing unbounded business creation while keeping model calls isolated from subscriber turns.
 
 ## Agent-run Finalization

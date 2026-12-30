@@ -101,6 +101,9 @@ export function apply(ctx: Context, input: QoderConfig | LiveConfig = {}): void 
       modelRefusals.report(sessionId)
     },
     captureQueueLeaseOwner: leases.capture,
+    assertDispatchAllowed: () => {
+      if (disposed) throw new QoderLlmError('Qoder provider is unloading.', 'ABORTED')
+    },
     consumePostCompact: sessionId => postCompact.consume(sessionId),
   })
   const resolveConfig = () => {

@@ -47,6 +47,8 @@ export interface QoderChatDependencies {
   modelQueueMaxWaitMs?: number
   /** Immutable boundary captured before I/O, independent of message-history inference. */
   hostRun?: QoderHostRun
+  /** Reject dispatch after provider unload starts, independent of any captured host turn. */
+  assertDispatchAllowed?: () => void
   onBusinessRequest?: (request: QoderBusinessRequest) => void
   onQueueUpdate?: (update: QoderQueueUpdate) => void
   onRefusal?: () => void
@@ -67,6 +69,7 @@ export async function* streamQoderChat(
   messages: QoderWireMessage[],
   dependencies: QoderChatDependencies,
 ): AsyncGenerator<StreamChunk> {
+  dependencies.assertDispatchAllowed?.()
   // The host boundary prevents a compacted, identical next turn from reusing a
   // queue key that an older asynchronous finish can still release.
   const prepared = await prepareQoderRequest(options, credentials.userID, messages, model, undefined, undefined, dependencies.region, dependencies.hostRun)
@@ -191,6 +194,7 @@ async function* streamAttempt(
             requestController.abort('response header timeout')
           }, dependencies.responseHeaderTimeoutMs)
           try {
+            dependencies.assertDispatchAllowed?.()
             dependencies.hostRun?.assertDispatchAllowed?.()
             requestController.signal.throwIfAborted()
             const reselect = typeof dependencies.reselectModelPool === 'function'

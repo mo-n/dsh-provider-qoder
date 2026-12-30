@@ -637,3 +637,75 @@ test('request context diagnostics report the serialized tier before sending with
   })
   assert.doesNotMatch(JSON.stringify(details), /Hello|pt-token|jt-token|user-42/)
 })
+
+test('short auxiliary calls ignore session manual and historical context tiers while compaction and timeline-report inherit them', async () => {
+  const model: QoderCatalogModel = {
+    id: 'tiered',
+    name: 'Tiered',
+    contextWindow: 200_000,
+    contextTier: 'small',
+    contextOptions: {
+      small: { tokenCount: 200_000, isDefault: true },
+      large: { tokenCount: 1_000_000 },
+    },
+  }
+  const seen: Array<{ entry: string; purpose?: GenerateOptions['purpose']; contextTier?: string; contextWindow?: number }> = []
+  const makeAdapter = (withManual: boolean) => {
+    const adapter = new QoderAdapter({
+      models: [model],
+      region: () => 'global',
+      resolveTransport: () => ({
+        stream: (options: GenerateOptions, resolved?: QoderCatalogModel) => {
+          seen.push({
+            entry: currentEntry,
+            purpose: options.purpose,
+            contextTier: resolved?.contextTier,
+            contextWindow: resolved?.contextWindow,
+          })
+          return (async function* () {})()
+        },
+      }) as unknown as ReturnType<typeof createQoderTransport>,
+      sessions: {
+        get: id => id === 'session-1'
+          ? { requestContext: () => ({ provider: QODER_PROVIDER_ID, model: 'tiered', contextWindow: 1_000_000 }) }
+          : undefined,
+      },
+      agents: { currentInitiator: () => ({ session: { id: 'session-1' } }) },
+    })
+    if (withManual) adapter.setSessionTier('session-1', 'tiered', 'large', 'global')
+    return adapter
+  }
+
+  let currentEntry = 'stream'
+  const cases: Array<[GenerateOptions['purpose'], 'small' | 'large', number]> = [
+    [undefined, 'large', 1_000_000],
+    ['compaction', 'large', 1_000_000],
+    ['timeline-report' as GenerateOptions['purpose'], 'large', 1_000_000],
+    ['session-title', 'small', 200_000],
+    ['auto-review' as GenerateOptions['purpose'], 'small', 200_000],
+    ['translation' as GenerateOptions['purpose'], 'small', 200_000],
+  ]
+
+  for (const [label, withManual] of [['manual', true], ['historical', false]] as const) {
+    const adapter = makeAdapter(withManual)
+    for (const [purpose, expectedTier, expectedWindow] of cases) {
+      seen.length = 0
+      currentEntry = `${label}:stream`
+      const options: GenerateOptions = {
+        ...request(),
+        model: 'tiered',
+        sessionId: 'session-1' as GenerateOptions['sessionId'],
+        purpose,
+      }
+      for await (const _ of adapter.stream(options)) continue
+      currentEntry = `${label}:prepareCall`
+      const prepared = await adapter.prepareCall(QODER_PROVIDER_ID, 'tiered')
+      assert.equal(prepared.model.context?.contextWindow, 1_000_000, `${label} prepareCall model window`)
+      for await (const _ of prepared.stream(options)) continue
+      assert.deepEqual(seen, [
+        { entry: `${label}:stream`, purpose, contextTier: expectedTier, contextWindow: expectedWindow },
+        { entry: `${label}:prepareCall`, purpose, contextTier: expectedTier, contextWindow: expectedWindow },
+      ])
+    }
+  }
+})

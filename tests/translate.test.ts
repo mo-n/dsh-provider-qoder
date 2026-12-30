@@ -196,7 +196,7 @@ test('Qoder rewrites only the standard identity line in conversation and compact
   assert.deepEqual(await translateQoderMessages(legacyOptions), [replaced, replaced])
   assert.deepEqual(await translateQoderMessages(legacyOptions, undefined, { replaceSystemPrompt: false }), [original, original])
 
-  for (const purpose of ['session-title', 'auto-review'] as GenerateOptions['purpose'][]) {
+  for (const purpose of ['session-title', 'auto-review', 'timeline-report', 'translation'] as GenerateOptions['purpose'][]) {
     assert.deepEqual(await translateQoderMessages({ ...legacyOptions, purpose }), [original, original])
   }
   for (const custom of [`Custom preamble.\n${system}`, `${identity} Follow custom instructions.`]) {
@@ -247,7 +247,7 @@ test('Qoder joins multi-block system messages with blank lines and rewrites the 
   assert.deepEqual(await translateQoderMessages(options), [replacedHead, expectedUpdate])
   assert.deepEqual(await translateQoderMessages({ ...options, purpose: 'compaction' }), [replacedHead, expectedUpdate])
   assert.deepEqual(await translateQoderMessages(options, undefined, { replaceSystemPrompt: false }), [originalHead, expectedUpdate])
-  for (const purpose of ['session-title', 'auto-review'] as GenerateOptions['purpose'][]) {
+  for (const purpose of ['session-title', 'auto-review', 'timeline-report', 'translation'] as GenerateOptions['purpose'][]) {
     assert.deepEqual(await translateQoderMessages({ ...options, purpose }), [originalHead, expectedUpdate])
   }
 

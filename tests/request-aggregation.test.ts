@@ -80,10 +80,11 @@ test('session-attributed auto review uses a separate fixed window without displa
   const otherSession = await prepare(reviewPurpose, 'Review edit', 'other-session' as GenerateOptions['sessionId'])
   assert.notEqual(otherSession.business.id, first.business.id)
   assert.notEqual(otherSession.sessionId, first.sessionId)
-  for (const purpose of ['compaction', 'session-title'] as const) {
+  for (const purpose of ['compaction', 'session-title', 'timeline-report'] as GenerateOptions['purpose'][]) {
     const a = await prepare(purpose, 'Summarize')
     const b = await prepare(purpose, 'Summarize')
     assert.notEqual(a.business.id, b.business.id)
+    assert.notEqual(a.requestSetId, b.requestSetId)
   }
   now = 1_000 + 5 * 60 * 1_000
   const expired = await prepare(reviewPurpose, 'Review next')
@@ -121,4 +122,60 @@ test('empty session IDs share the same fallback window as omitted IDs', async ()
   assert.equal(first.sessionId, next.sessionId)
   assert.equal(first.requestSetId, next.requestSetId)
   assert.equal(first.business.id, next.business.id)
+})
+
+test('other auxiliary purposes use isolated per-purpose aggregation windows with and without session context', async () => {
+  let now = 10_000
+  const tracker = new QoderTurnTracker({ now: () => now })
+  const hostRun = { id: 'translation-host-turn' }
+  const translationPurpose = 'translation' as GenerateOptions['purpose']
+  const cotTranslationPurpose = 'cot-translation' as GenerateOptions['purpose']
+
+  for (const sessionId of ['translation-session' as GenerateOptions['sessionId'], undefined]) {
+    const prepare = (purpose: GenerateOptions['purpose'], text: string) =>
+      prepareQoderRequest(
+        { provider: 'dsh-provider-qoder', model: 'aux-model', messages: [], sessionId, purpose },
+        'aux-subscriber',
+        [{ role: 'user', content: text }],
+        undefined,
+        undefined,
+        tracker,
+        'global',
+        sessionId === undefined ? undefined : hostRun,
+      )
+
+    const main = await prepare(undefined, 'Main prompt')
+    const review = await prepare(reviewPurpose, 'Review action')
+    const first = await prepare(translationPurpose, 'Translate first')
+    first.markStepCompleted()
+    now += 60_000
+    const second = await prepare(translationPurpose, 'Translate second')
+    const cot = await prepare(cotTranslationPurpose, 'Translate reasoning')
+
+    assert.equal(second.business.id, first.business.id)
+    assert.equal(second.requestSetId, first.requestSetId)
+    assert.equal(second.business.begin_at, first.business.begin_at)
+    assert.equal(second.business.stage, 'processing')
+    assert.notEqual(second.requestId, first.requestId)
+    if (sessionId === undefined) {
+      assert.notEqual(first.sessionId, main.sessionId)
+    } else {
+      assert.equal(first.sessionId, main.sessionId)
+    }
+    assert.notEqual(first.business.id, main.business.id)
+    assert.notEqual(first.requestSetId, main.requestSetId)
+    assert.notEqual(first.business.id, review.business.id)
+    assert.notEqual(first.requestSetId, review.requestSetId)
+    assert.notEqual(cot.business.id, first.business.id)
+    assert.notEqual(cot.requestSetId, first.requestSetId)
+    if (sessionId !== undefined) {
+      assert.equal((await prepare(undefined, 'Main prompt')).business.id, main.business.id)
+    }
+
+    now += 5 * 60 * 1_000
+    const expired = await prepare(translationPurpose, 'Translate after window')
+    assert.equal(expired.sessionId, first.sessionId)
+    assert.notEqual(expired.business.id, first.business.id)
+    assert.notEqual(expired.requestSetId, first.requestSetId)
+  }
 })
