@@ -95,6 +95,10 @@ function decodeFrame(rawData: string, options: QoderSseOptions): QoderInnerChunk
   }
 }
 
+function hasToolCallData(state: ToolCallState): boolean {
+  return state.id.length > 0 || state.name.length > 0 || state.arguments.length > 0
+}
+
 function validateToolCall(state: ToolCallState): void {
   if (!state.id || !state.name) throw malformed('Qoder completed an unidentifiable tool call.')
   const args = state.arguments.trim() ? state.arguments : '{}'
@@ -272,6 +276,7 @@ export async function* parseQoderSse(
             // A finish reason is terminal only while nothing streams after it. A later content or
             // tool delta means the turn kept going, so the sentinel is required again at EOF.
             sawFinishReason = false
+            terminalKind = 'stop'
           }
           const delta = choice.delta
           if (!delta) continue
@@ -366,14 +371,17 @@ export async function* parseQoderSse(
 
   for (const chunk of closeTextual()) yield chunk
 
+  const abandonStagedToolCalls = terminalKind === 'max-tokens'
   const completedToolCalls: ToolCallState[] = []
-  const seenToolCallIds = new Set<string>()
-  for (const [, calls] of [...toolCalls.entries()].sort(([left], [right]) => left - right)) {
-    validateToolCall(calls.active)
-    for (const state of [...calls.sealed, calls.active]) {
-      if (seenToolCallIds.has(state.id)) throw malformed('Qoder repeated a streamed tool-call id.')
-      seenToolCallIds.add(state.id)
-      completedToolCalls.push(state)
+  if (!abandonStagedToolCalls) {
+    const seenToolCallIds = new Set<string>()
+    for (const [, calls] of [...toolCalls.entries()].sort(([left], [right]) => left - right)) {
+      validateToolCall(calls.active)
+      for (const state of [...calls.sealed, calls.active]) {
+        if (seenToolCallIds.has(state.id)) throw malformed('Qoder repeated a streamed tool-call id.')
+        seenToolCallIds.add(state.id)
+        completedToolCalls.push(state)
+      }
     }
   }
 
@@ -397,7 +405,10 @@ export async function* parseQoderSse(
   }
 
   if (pendingUsage) yield { type: 'usage', usage: pendingUsage }
-  if (!sawContent) {
+  const abandonedAnyToolCall = abandonStagedToolCalls && [...toolCalls.values()].some(
+    calls => calls.sealed.length > 0 || hasToolCallData(calls.active),
+  )
+  if (!sawContent && !abandonedAnyToolCall) {
     yield {
       type: 'finish',
       reason: {
@@ -407,5 +418,5 @@ export async function* parseQoderSse(
     }
     return
   }
-  yield { type: 'finish', reason: { kind: toolCalls.size > 0 ? 'tool-calls' : terminalKind } }
+  yield { type: 'finish', reason: { kind: completedToolCalls.length > 0 ? 'tool-calls' : terminalKind } }
 }
