@@ -1,6 +1,6 @@
 /** Client identity shared by Qoder COSY requests and Open API exchanges. */
 
-export const qoderIdeVersion = '1.2.1'
+export const qoderIdeVersion = '1.2.9'
 export const qoderClientType = '5'
 export const defaultUserAgent = `qoder/${qoderIdeVersion}`
 export const qoderReselectModelPoolHeader = 'X-Qoder-Reselect-Model-Pool'

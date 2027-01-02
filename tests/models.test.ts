@@ -4,8 +4,11 @@ import assert from 'node:assert/strict'
 import { QoderLlmError } from '../src/qoder/errors.ts'
 import { Config } from '../src/dsh/config.ts'
 import { fetchQoderModels } from '../src/qoder/transport/catalog-reader.ts'
+import { prepareQoderRequest } from '../src/qoder/transport/wire/prepare.ts'
 import {
   contextTiersOf,
+  defaultMaxTokens,
+  defaultModels,
   effectiveContextWindow,
   formatContextTokens,
   hasSameQoderDiscoveryMetadata,
@@ -74,7 +77,20 @@ test('context defaults and fallback capacities stay separate from maximum capaci
   }
   const [fallback] = normalizeQoderModels({ assistant: [{ key: 'model', enable: true }] })
   assert.equal(fallback.contextWindow, 180_000)
-  assert.equal(fallback.maxTokens, 32_768)
+  assert.equal(fallback.maxTokens, 64_000)
+})
+
+test('defaultMaxTokens applies consistently to defaultModels and prepareQoderRequest fallback', async () => {
+  assert.equal(defaultMaxTokens, 64_000)
+  for (const entry of defaultModels) {
+    assert.equal(entry.maxTokens, 64_000)
+  }
+  const prepared = await prepareQoderRequest(
+    { provider: 'dsh-provider-qoder', model: 'unlisted', messages: [] },
+    'user-1',
+    [{ role: 'user', content: 'Hello' }],
+  )
+  assert.equal(prepared.maxTokens, 64_000)
 })
 
 test('thinking state follows a unique explicit default and otherwise the reasoning flag', () => {

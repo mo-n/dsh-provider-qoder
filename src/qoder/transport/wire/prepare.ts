@@ -5,7 +5,7 @@ import type { QoderHostRun } from '../../turn.ts'
 import crypto from 'node:crypto'
 import { createSessionIdDeriver } from './session-id.ts'
 import { type GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { selectedContextTier, type QoderCatalogModel } from '../../catalog.ts'
+import { defaultMaxTokens, selectedContextTier, type QoderCatalogModel } from '../../catalog.ts'
 import { QoderLlmError } from '../../errors.ts'
 import { qoderIdeVersion } from './client-identity.ts'
 import { messagesForTurnIdentity, translateTools, validateAndTranslateMessages, validateMessageShapes } from './translate.ts'
@@ -111,7 +111,7 @@ export async function prepareQoderRequest(
   if (translatedMessages === undefined) validateQoderRequestShape(options, model)
   const messages = translatedMessages ?? await translateQoderMessages(options, attachments)
   const modelKey = options.model || 'cmodel'
-  const modelMaxTokens = model?.maxTokens ?? 32_768
+  const modelMaxTokens = model?.maxTokens ?? defaultMaxTokens
   const maxTokens = Math.min(options.maxTokens ?? modelMaxTokens, modelMaxTokens)
   const isReasoning = options.reasoningEffort !== undefined || (model?.isReasoning ?? false)
   const selectedTier = model === undefined ? undefined : selectedContextTier(model)

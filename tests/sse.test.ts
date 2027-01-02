@@ -503,3 +503,100 @@ test('parseQoderSse surfaces structured upstream error code and message from bod
     && error.message === 'Qoder service returned upstream error status 400: model cmodel is not supported for this plan (Qoder code InvalidModel).'
   ))
 })
+
+test('parseQoderSse abandons truncated tool calls on max-tokens while preserving text, reasoning, and usage', async () => {
+  const chunks: StreamChunk[] = []
+  for await (const chunk of parseQoderSse(streamOf([
+    data({ choices: [{ delta: { reasoning_content: 'Thinking...' } }] }),
+    data({ choices: [{ delta: { content: 'Partial answer.' } }] }),
+    data({ choices: [{ delta: { tool_calls: [
+      { index: 0, id: 'call-trunc', function: { name: 'write_file', arguments: '{"path":"a.ts","content":"cut' } },
+    ] } }] }),
+    data({
+      choices: [{ delta: {}, finish_reason: 'length' }],
+      usage: { prompt_tokens: 10, completion_tokens: 100 },
+    }),
+    done,
+  ]))) chunks.push(chunk)
+
+  assert.deepEqual(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block), [
+    { type: 'reasoning', text: 'Thinking...' },
+    { type: 'text', text: 'Partial answer.' },
+  ])
+  assert.deepEqual(chunks.find(chunk => chunk.type === 'usage'), {
+    type: 'usage',
+    usage: { inputTokens: 10, outputTokens: 100 },
+  })
+  assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'max-tokens' } })
+})
+
+test('parseQoderSse finishes tool-call-only max-tokens truncation without EMPTY_RESPONSE or MALFORMED_RESPONSE', async () => {
+  for (const tail of [[done], []]) {
+    const chunks: StreamChunk[] = []
+    for await (const chunk of parseQoderSse(streamOf([
+      data({ choices: [{ delta: { tool_calls: [
+        { index: 0, id: 'call-only', function: { name: 'edit_file', arguments: '{"partial":' } },
+      ] }, finish_reason: 'length' }] }),
+      ...tail,
+    ]))) chunks.push(chunk)
+
+    assert.deepEqual(chunks, [{ type: 'finish', reason: { kind: 'max-tokens' } }])
+  }
+})
+
+test('parseQoderSse abandons all parallel tool calls when length truncation occurs', async () => {
+  const chunks: StreamChunk[] = []
+  for await (const chunk of parseQoderSse(streamOf([
+    data({ choices: [{ delta: { tool_calls: [
+      { index: 0, id: 'call-ok', function: { name: 'ping', arguments: '{}' } },
+      { index: 1, id: 'call-cut', function: { arguments: '{' } },
+    ] }, finish_reason: 'length' }] }),
+    done,
+  ]))) chunks.push(chunk)
+
+  assert.equal(chunks.some(chunk => chunk.type === 'block-end'), false)
+  assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'max-tokens' } })
+})
+
+test('parseQoderSse still reports EMPTY_RESPONSE on a genuinely empty length finish', async () => {
+  const chunks: StreamChunk[] = []
+  for await (const chunk of parseQoderSse(streamOf([
+    data({ choices: [{ delta: {}, finish_reason: 'length' }] }),
+    done,
+  ]))) chunks.push(chunk)
+
+  assert.equal(chunks.length, 1)
+  assert.equal(chunks[0]?.type, 'finish')
+  assert.equal((chunks[0] as { reason: { kind: string; failure?: { code?: string } } }).reason.kind, 'error')
+  assert.equal((chunks[0] as { reason: { failure?: { code?: string } } }).reason.failure?.code, 'EMPTY_RESPONSE')
+})
+
+test('parseQoderSse resets length finish reason when valid tool-call deltas continue before DONE', async () => {
+  const chunks: StreamChunk[] = []
+  for await (const chunk of parseQoderSse(streamOf([
+    data({ choices: [{ delta: { content: 'Still going.' }, finish_reason: 'length' }] }),
+    data({ choices: [{ delta: { tool_calls: [
+      { index: 0, id: 'call-after-length', function: { name: 'ping', arguments: '{}' } },
+    ] } }] }),
+    done,
+  ]))) chunks.push(chunk)
+
+  assert.deepEqual(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block), [
+    { type: 'text', text: 'Still going.' },
+    { type: 'tool-call', id: 'call-after-length', name: 'ping', arguments: '{}' },
+  ])
+  assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'tool-calls' } })
+})
+
+test('parseQoderSse still reports EMPTY_RESPONSE when a length finish carries only a placeholder empty tool delta', async () => {
+  const chunks: StreamChunk[] = []
+  for await (const chunk of parseQoderSse(streamOf([
+    data({ choices: [{ delta: { tool_calls: [{ index: 0 }] }, finish_reason: 'length' }] }),
+    done,
+  ]))) chunks.push(chunk)
+
+  assert.equal(chunks.length, 1)
+  assert.equal(chunks[0]?.type, 'finish')
+  assert.equal((chunks[0] as { reason: { kind: string; failure?: { code?: string } } }).reason.kind, 'error')
+  assert.equal((chunks[0] as { reason: { failure?: { code?: string } } }).reason.failure?.code, 'EMPTY_RESPONSE')
+})

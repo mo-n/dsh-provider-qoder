@@ -224,7 +224,7 @@ export function normalizeQoderModels(
         name: typeof raw.display_name === 'string' && raw.display_name.trim() ? raw.display_name.trim() : id,
         contextWindow,
         maxContextWindow,
-        maxTokens: positiveNumber(raw.max_output_tokens) ?? 32_768,
+        maxTokens: positiveNumber(raw.max_output_tokens) ?? defaultMaxTokens,
         source: typeof raw.source === 'string' && raw.source.trim() ? raw.source.trim() : 'system',
         isReasoning,
         supportsEffort: reasoning.efforts !== undefined,
@@ -411,7 +411,7 @@ export function hasSameQoderDiscoveryMetadata(
   })
 }
 
-export const defaultMaxTokens = 32_768
+export const defaultMaxTokens = 64_000
 
 export const defaultModels: QoderCatalogModel[] = [
   {
