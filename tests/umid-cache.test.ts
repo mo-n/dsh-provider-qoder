@@ -130,6 +130,19 @@ test('UMID cache prefers v2 over v1 for both regions and falls back when v2 is i
   }
 })
 
+test('UMID cache returns undefined when config directory resolution throws', async t => {
+  const options = await fixture(t)
+  t.mock.method(process, 'cwd', () => {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  })
+  assert.equal(await readQoderUmidCache('global', {
+    env: { QODER_CONFIG_DIR: './relative-config' },
+    home: options.home,
+    platform: options.platform,
+    arch: options.arch,
+  }), undefined)
+})
+
 test('DefaultQoderTransport uses only injected UMID resolvers for account reads and browser login', async t => {
   const { home } = await fixture(t)
   const previous = process.env.QODER_CONFIG_DIR

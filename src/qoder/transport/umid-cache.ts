@@ -61,7 +61,12 @@ export async function readQoderUmidCache(
   region: QoderRegion = 'global',
   options: { env?: NodeJS.ProcessEnv; home?: string; platform?: NodeJS.Platform; arch?: string } = {},
 ): Promise<QoderMachineIdentity | undefined> {
-  const dir = qoderCliConfigDir(region, options.env, options.home)
+  let dir: string
+  try {
+    dir = qoderCliConfigDir(region, options.env, options.home)
+  } catch {
+    return undefined
+  }
   const environment = region === 'china' ? 0 : 4
   const platform = options.platform ?? process.platform
   const arch = options.arch ?? process.arch
